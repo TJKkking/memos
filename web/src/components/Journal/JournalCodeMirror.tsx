@@ -41,6 +41,10 @@ export function JournalCodeMirror({
             onSubmit: () => props.current.onSave(),
             onUpdate: () => listeners.forEach((listener) => listener()),
           }),
+          EditorView.theme({
+            "&": { minHeight: "18rem" },
+            ".cm-content": { minHeight: "18rem" },
+          }),
           EditorView.contentAttributes.of({ "aria-label": "记录 Markdown 正文", "data-journal-editor": "true" }),
         ],
       }),
@@ -58,5 +62,5 @@ export function JournalCodeMirror({
     if (editor && editor.state.doc.toString() !== content)
       editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: content } });
   }, [content]);
-  return <div ref={host} className="memo-editor-content min-h-72 w-full text-base [&_.cm-content]:min-h-72" />;
+  return <div ref={host} className="memo-editor-content w-full text-base" />;
 }
