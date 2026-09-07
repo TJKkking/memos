@@ -35,6 +35,7 @@ func (s *ConnectServiceHandler) RegisterConnectHandlers(mux *http.ServeMux, opts
 		path    string
 		handler http.Handler
 	}{
+		wrap(apiv1connect.NewJournalServiceHandler(s, opts...)),
 		wrap(apiv1connect.NewInstanceServiceHandler(s, opts...)),
 		wrap(apiv1connect.NewAuthServiceHandler(s, opts...)),
 		wrap(apiv1connect.NewUserServiceHandler(s, opts...)),
@@ -46,6 +47,9 @@ func (s *ConnectServiceHandler) RegisterConnectHandlers(mux *http.ServeMux, opts
 	}
 
 	for _, h := range handlers {
+		if h.path == "/memos.api.v1.JournalService/" {
+			h.handler = journalNoStore(h.handler)
+		}
 		mux.Handle(h.path, h.handler)
 	}
 }

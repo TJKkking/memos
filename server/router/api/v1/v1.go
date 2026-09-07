@@ -3,6 +3,7 @@ package v1
 import (
 	"context"
 	"net/http"
+	"strings"
 
 	"connectrpc.com/connect"
 	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
@@ -24,6 +25,7 @@ import (
 const MaxAPIRequestBytes = 256 << 20
 
 type APIV1Service struct {
+	v1pb.UnimplementedJournalServiceServer
 	v1pb.UnimplementedInstanceServiceServer
 	v1pb.UnimplementedAuthServiceServer
 	v1pb.UnimplementedUserServiceServer
@@ -33,6 +35,7 @@ type APIV1Service struct {
 	v1pb.UnimplementedShortcutServiceServer
 	v1pb.UnimplementedIdentityProviderServiceServer
 
+	journalFiles            journalFileLocks
 	Secret                  string
 	Profile                 *profile.Profile
 	Store                   *store.Store
@@ -82,6 +85,9 @@ func (s *APIV1Service) RegisterGateway(ctx context.Context, echoServer *echo.Ech
 
 	gatewayAuthMiddleware := func(next runtime.HandlerFunc) runtime.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request, pathParams map[string]string) {
+			if strings.HasPrefix(r.URL.Path, "/api/v1/journal") {
+				w.Header().Set("Cache-Control", "private, no-store")
+			}
 			ctx := r.Context()
 
 			authHeader := r.Header.Get("Authorization")
@@ -134,10 +140,21 @@ func (s *APIV1Service) RegisterGateway(ctx context.Context, echoServer *echo.Ech
 	if err := v1pb.RegisterIdentityProviderServiceHandlerServer(ctx, gwMux, s); err != nil {
 		return err
 	}
+	if err := v1pb.RegisterJournalServiceHandlerServer(ctx, gwMux, s); err != nil {
+		return err
+	}
+	journalExportHandler := s.registerJournalHTTP(echoServer)
 	gwGroup := echoServer.Group("")
 	// Register SSE endpoint with same CORS as rest of /api/v1.
 	RegisterSSERoutes(gwGroup, s.SSEHub, s.Store, s.Secret)
-	handler := echo.WrapHandler(http.MaxBytesHandler(gwMux, MaxAPIRequestBytes))
+	gatewayHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/journal:export" {
+			journalExportHandler.ServeHTTP(w, r)
+			return
+		}
+		gwMux.ServeHTTP(w, r)
+	})
+	handler := echo.WrapHandler(http.MaxBytesHandler(gatewayHandler, MaxAPIRequestBytes))
 
 	gwGroup.Any("/api/v1/*", handler)
 	gwGroup.Any("/file/*", handler)

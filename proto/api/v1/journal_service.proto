@@ -1,0 +1,204 @@
+syntax = "proto3";
+
+package memos.api.v1;
+
+import "google/api/annotations.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "gen/api/v1";
+
+// JournalService is a private, browser-session-only diary API.
+service JournalService {
+  rpc GetJournalSettings(GetJournalSettingsRequest) returns (JournalSettings) {
+    option (google.api.http) = {get: "/api/v1/journal/settings"};
+  }
+  rpc UpdateJournalSettings(UpdateJournalSettingsRequest) returns (JournalSettings) {
+    option (google.api.http) = {
+      patch: "/api/v1/journal/settings"
+      body: "*"
+    };
+  }
+  rpc ListJournalEntries(ListJournalEntriesRequest) returns (ListJournalEntriesResponse) {
+    option (google.api.http) = {get: "/api/v1/journal/entries"};
+  }
+  rpc SearchJournalEntries(SearchJournalEntriesRequest) returns (ListJournalEntriesResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/journal:search"
+      body: "*"
+    };
+  }
+  rpc ListJournalDates(ListJournalDatesRequest) returns (ListJournalDatesResponse) {
+    option (google.api.http) = {get: "/api/v1/journal/dates"};
+  }
+  rpc GetJournalEntry(GetJournalEntryRequest) returns (JournalEntry) {
+    option (google.api.http) = {get: "/api/v1/journal/entries/{uid}"};
+  }
+  rpc CreateJournalEntry(CreateJournalEntryRequest) returns (JournalMutationResult) {
+    option (google.api.http) = {
+      post: "/api/v1/journal/entries"
+      body: "*"
+    };
+  }
+  rpc UpdateJournalEntry(UpdateJournalEntryRequest) returns (JournalMutationResult) {
+    option (google.api.http) = {
+      patch: "/api/v1/journal/entries/{uid}"
+      body: "*"
+    };
+  }
+  rpc TrashJournalEntry(JournalActionRequest) returns (JournalMutationResult) {
+    option (google.api.http) = {
+      post: "/api/v1/journal/entries/{uid}:trash"
+      body: "*"
+    };
+  }
+  rpc RestoreJournalEntry(JournalActionRequest) returns (JournalMutationResult) {
+    option (google.api.http) = {
+      post: "/api/v1/journal/entries/{uid}:restore"
+      body: "*"
+    };
+  }
+  rpc PurgeJournalEntry(JournalActionRequest) returns (JournalMutationResult) {
+    option (google.api.http) = {delete: "/api/v1/journal/entries/{uid}"};
+  }
+  rpc CheckpointJournalEntry(JournalActionRequest) returns (JournalMutationResult) {
+    option (google.api.http) = {
+      post: "/api/v1/journal/entries/{uid}:checkpoint"
+      body: "*"
+    };
+  }
+  rpc ListJournalRevisions(ListJournalRevisionsRequest) returns (ListJournalRevisionsResponse) {
+    option (google.api.http) = {get: "/api/v1/journal/entries/{uid}/revisions"};
+  }
+  rpc GetJournalRevision(GetJournalRevisionRequest) returns (JournalRevision) {
+    option (google.api.http) = {get: "/api/v1/journal/entries/{uid}/revisions/{revision_uid}"};
+  }
+  rpc RestoreJournalRevision(RestoreJournalRevisionRequest) returns (JournalMutationResult) {
+    option (google.api.http) = {
+      post: "/api/v1/journal/entries/{uid}:restoreRevision"
+      body: "*"
+    };
+  }
+}
+
+message JournalSettings {
+  string owner = 1;
+  string time_zone = 2;
+}
+message GetJournalSettingsRequest {}
+message UpdateJournalSettingsRequest {
+  string expected_owner = 1;
+  string time_zone = 2;
+}
+
+// JournalEntrySummary deliberately excludes body text and image locations.
+message JournalEntrySummary {
+  string uid = 1;
+  string entry_date = 2;
+  string title = 3;
+  int64 version = 4;
+  google.protobuf.Timestamp create_time = 5;
+  google.protobuf.Timestamp update_time = 6;
+  google.protobuf.Timestamp delete_time = 7;
+  int32 image_count = 8;
+}
+message JournalEntry {
+  JournalEntrySummary metadata = 1;
+  string content = 2;
+  repeated string attachment_uids = 3;
+}
+message ListJournalEntriesRequest {
+  string start_date = 1;
+  string end_date = 2;
+  bool trashed = 3;
+  int32 page_size = 4;
+  string page_token = 5;
+}
+message ListJournalEntriesResponse {
+  repeated JournalEntrySummary entries = 1;
+  string next_page_token = 2;
+}
+message SearchJournalEntriesRequest {
+  string query = 1;
+  int32 page_size = 2;
+  string page_token = 3;
+}
+message ListJournalDatesRequest {
+  string start_date = 1;
+  string end_date = 2;
+}
+message JournalDate {
+  string date = 1;
+  int32 count = 2;
+}
+message ListJournalDatesResponse {
+  repeated JournalDate dates = 1;
+}
+message GetJournalEntryRequest {
+  string uid = 1;
+}
+message CreateJournalEntryRequest {
+  string uid = 1;
+  string expected_owner = 2;
+  string request_id = 3;
+  string entry_date = 4;
+  string title = 5;
+  string content = 6;
+  repeated string attachment_uids = 7;
+}
+message UpdateJournalEntryRequest {
+  string uid = 1;
+  string expected_owner = 2;
+  string request_id = 3;
+  int64 expected_version = 4;
+  string entry_date = 5;
+  string title = 6;
+  string content = 7;
+  repeated string attachment_uids = 8;
+  bool checkpoint = 9;
+}
+message JournalActionRequest {
+  string uid = 1;
+  string expected_owner = 2;
+  string request_id = 3;
+  int64 expected_version = 4;
+}
+
+// Mutation acknowledgements preserve the committed version even on replay.
+message JournalMutationResult {
+  string uid = 1;
+  int64 version = 2;
+  bool trashed = 3;
+  bool purged = 4;
+}
+message JournalRevision {
+  string uid = 1;
+  string entry_uid = 2;
+  int64 source_version = 3;
+  string entry_date = 4;
+  string title = 5;
+  string content = 6;
+  repeated string attachment_uids = 7;
+  string reason = 8;
+  google.protobuf.Timestamp create_time = 9;
+}
+message ListJournalRevisionsRequest {
+  string uid = 1;
+  int32 page_size = 2;
+  string page_token = 3;
+}
+message ListJournalRevisionsResponse {
+  // Body and attachment fields are empty; fetch a revision to reveal its content.
+  repeated JournalRevision revisions = 1;
+  string next_page_token = 2;
+}
+message GetJournalRevisionRequest {
+  string uid = 1;
+  string revision_uid = 2;
+}
+message RestoreJournalRevisionRequest {
+  string uid = 1;
+  string expected_owner = 2;
+  string request_id = 3;
+  int64 expected_version = 4;
+  string revision_uid = 5;
+}

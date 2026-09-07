@@ -33,9 +33,10 @@ type Server struct {
 	Profile *profile.Profile
 	Store   *store.Store
 
-	echoServer *echo.Echo
-	httpServer *http.Server
-	sseHub     *apiv1.SSEHub
+	echoServer     *echo.Echo
+	httpServer     *http.Server
+	sseHub         *apiv1.SSEHub
+	journalService *apiv1.APIV1Service
 
 	backgroundRunnerCancels []context.CancelFunc
 	backgroundRunnerWG      sync.WaitGroup
@@ -75,6 +76,7 @@ func NewServer(ctx context.Context, profile *profile.Profile, store *store.Store
 
 	apiV1Service := apiv1.NewAPIV1Service(s.Secret, profile, store)
 	s.sseHub = apiV1Service.SSEHub
+	s.journalService = apiV1Service
 
 	// Register HTTP file server routes BEFORE gRPC-Gateway to ensure proper range request handling for Safari.
 	// This uses native HTTP serving (http.ServeContent) instead of gRPC for video/audio files.
@@ -170,6 +172,10 @@ func (s *Server) startBackgroundRunners(ctx context.Context) {
 		slog.Info("s3presign runner stopped")
 	}()
 
+	journalContext, journalCancel := context.WithCancel(ctx)
+	s.backgroundRunnerCancels = append(s.backgroundRunnerCancels, journalCancel)
+	s.backgroundRunnerWG.Add(1)
+	go func() { defer s.backgroundRunnerWG.Done(); s.journalService.RunJournalCleanup(journalContext) }()
 	slog.Info("background runners started")
 }
 
