@@ -14,6 +14,7 @@ type Store struct {
 	profile *profile.Profile
 	driver  Driver
 
+	journalLocks sync.Map
 	userCreateMu sync.Mutex
 	authConfigMu sync.Mutex
 	patMu        sync.Mutex

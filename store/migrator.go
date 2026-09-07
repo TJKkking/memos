@@ -126,6 +126,10 @@ func (s *Store) Migrate(ctx context.Context) error {
 		}
 	}
 
+	if err := s.MigrateJournal(ctx); err != nil {
+		return errors.Wrap(err, "failed journal migration")
+	}
+
 	if s.profile.Demo {
 		// In demo mode, we should seed the database.
 		if err := s.seed(ctx); err != nil {

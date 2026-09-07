@@ -169,6 +169,11 @@ func (s *Store) GetUser(ctx context.Context, find *FindUser) (*User, error) {
 }
 
 func (s *Store) DeleteUser(ctx context.Context, delete *DeleteUser) (*DeleteUserResult, error) {
+	lock := s.journalLock(delete.ID)
+	lock.lifecycle.Lock()
+	defer lock.lifecycle.Unlock()
+	lock.mutation.Lock()
+	defer lock.mutation.Unlock()
 	result, err := s.driver.DeleteUser(ctx, delete)
 	if err != nil {
 		return nil, err

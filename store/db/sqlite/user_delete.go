@@ -35,6 +35,11 @@ func (d *DB) DeleteUser(ctx context.Context, delete *store.DeleteUser) (*store.D
 		_ = tx.Rollback()
 	}()
 
+	// Acquire the writer before collecting a snapshot alongside Memo runners.
+	if _, err = tx.ExecContext(ctx, "UPDATE journal_schema_migration SET version=version WHERE version=1"); err != nil {
+		return nil, err
+	}
+
 	targets, err := collectDeleteUserTargets(ctx, tx, delete.ID)
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to collect delete user targets")
@@ -42,6 +47,10 @@ func (d *DB) DeleteUser(ctx context.Context, delete *store.DeleteUser) (*store.D
 
 	if err := deleteUserTargetsTx(ctx, tx, delete.ID, targets); err != nil {
 		return nil, errors.Wrap(err, "failed to delete user targets")
+	}
+
+	if err := store.DeleteJournalUserTx(ctx, tx, "sqlite", delete.ID); err != nil {
+		return nil, err
 	}
 
 	if store.GetDeleteUserFailpoint(ctx) == store.DeleteUserFailpointBeforeCommit {
