@@ -18,6 +18,7 @@ import { cn } from "@/lib/utils";
 import { Routes } from "@/router";
 import { getLocaleWithFallback, loadLocale, useTranslate } from "@/utils/i18n";
 import { getThemeWithFallback, loadTheme, THEME_OPTIONS } from "@/utils/theme";
+import { requestJournalLeave } from "./Journal/leave-guard";
 import { LocaleSearchList } from "./LocalePicker";
 import UserAvatar from "./UserAvatar";
 import {
@@ -77,6 +78,7 @@ const UserMenu = (props: Props) => {
   };
 
   const handleSignOut = async () => {
+    if (!(await requestJournalLeave())) return;
     // First, clear auth state and cache BEFORE doing anything else
     await logout();
 

@@ -1,6 +1,7 @@
 import { createBrowserRouter, Navigate, type RouteObject } from "react-router-dom";
 import App from "@/App";
 import { ChunkLoadErrorFallback } from "@/components/ErrorBoundary";
+import JournalLayout from "@/layouts/JournalLayout";
 import MainLayout from "@/layouts/MainLayout";
 import RootLayout from "@/layouts/RootLayout";
 import { lazyWithReload } from "@/utils/lazy";
@@ -29,6 +30,12 @@ const Shortcuts = lazyWithReload(() => import("@/pages/Shortcuts"));
 const SignIn = lazyWithReload(() => import("@/pages/SignIn"));
 const SignUp = lazyWithReload(() => import("@/pages/SignUp"));
 const UserProfile = lazyWithReload(() => import("@/pages/UserProfile"));
+const JournalDay = lazyWithReload(() => import("@/pages/Journal").then((m) => ({ default: m.JournalDayPage })));
+const JournalEntry = lazyWithReload(() => import("@/pages/Journal").then((m) => ({ default: m.JournalEntryPage })));
+const JournalSearch = lazyWithReload(() => import("@/pages/Journal").then((m) => ({ default: m.JournalSearchPage })));
+const JournalTrash = lazyWithReload(() => import("@/pages/Journal").then((m) => ({ default: m.JournalTrashPage })));
+const JournalDrafts = lazyWithReload(() => import("@/pages/Journal").then((m) => ({ default: m.JournalDraftsPage })));
+const JournalExport = lazyWithReload(() => import("@/pages/Journal").then((m) => ({ default: m.JournalExportPage })));
 
 // Backward compatibility alias.
 export const Routes = ROUTES;
@@ -99,6 +106,25 @@ export const routeConfig: RouteObject[] = [
           },
           { path: "memos/:uid", element: <MemoDetail /> },
           { path: "memos/shares/:token", element: <MemoDetail /> },
+          {
+            element: <RequireAuthRoute />,
+            children: [
+              {
+                path: Routes.JOURNAL,
+                element: <JournalLayout />,
+                children: [
+                  { index: true, element: <JournalDay /> },
+                  { path: "day/:date", element: <JournalDay /> },
+                  { path: "entries/:uid", element: <JournalEntry /> },
+                  { path: "search", element: <JournalSearch /> },
+                  { path: "trash", element: <JournalTrash /> },
+                  { path: "drafts", element: <JournalDrafts /> },
+                  { path: "drafts/:uid", element: <JournalDrafts /> },
+                  { path: "export", element: <JournalExport /> },
+                ],
+              },
+            ],
+          },
           {
             element: <RequireAuthRoute />,
             children: [

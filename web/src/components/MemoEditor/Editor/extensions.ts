@@ -34,6 +34,8 @@ export interface EditorExtensionsOptions {
   onUpdate: () => void;
   onSubmit: () => void;
   getTags: () => string[];
+  /** Disable Memo-specific tag/mention behavior for independent Markdown editors. */
+  memoSuggestions?: boolean;
 }
 
 export const placeholderCompartment = new Compartment();
@@ -56,6 +58,7 @@ export function buildEditorExtensions({
   onUpdate,
   onSubmit,
   getTags,
+  memoSuggestions = true,
 }: EditorExtensionsOptions): Extension[] {
   // Submitting must outrank defaultKeymap's own Mod-Enter (insertBlankLine): the save
   // shortcut ends the memo, it must not also edit the document. Meta and Ctrl are bound
@@ -95,11 +98,11 @@ export function buildEditorExtensions({
         return true;
       },
     }),
-    tagMentionDecorations,
+    ...(memoSuggestions ? [tagMentionDecorations] : []),
     headingDecorations,
     // tagAutocomplete must precede the editing keymap so the completion popup's
     // Enter/Tab/arrow bindings win while it is open.
-    tagAutocomplete(getTags),
+    ...(memoSuggestions ? [tagAutocomplete(getTags)] : []),
     keymap.of([...submitKeys, ...editorKeys, indentWithTab, ...defaultKeymap, ...historyKeymap]),
     EditorView.updateListener.of((u) => {
       if (u.docChanged) onChange(u.state.doc.toString());
