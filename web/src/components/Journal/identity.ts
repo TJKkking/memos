@@ -50,7 +50,7 @@ export class JournalIdentity {
   assert = () => {
     if (this.frozen || storedJournalOwner() !== this.owner) {
       this.freeze();
-      throw new JournalError("登录身份已变化，日记已暂停。请重新登录原账号恢复草稿。", "identity");
+      throw new JournalError("登录身份已变化，记录已暂停。请重新登录原账号恢复本机内容。", "identity");
     }
   };
   controller(): AbortController {

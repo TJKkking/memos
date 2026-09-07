@@ -79,7 +79,7 @@ const Navigation = (props: Props) => {
     ? [
         homeNavLink,
         exploreNavLink,
-        { id: "header-journal", path: Routes.JOURNAL, title: "日记", icon: <BookHeartIcon className="w-6 h-auto shrink-0" /> },
+        { id: "header-journal", path: Routes.JOURNAL, title: "记录", icon: <BookHeartIcon className="w-6 h-auto shrink-0" /> },
         attachmentsNavLink,
         inboxNavLink,
       ]

@@ -41,7 +41,7 @@ export function JournalCodeMirror({
             onSubmit: () => props.current.onSave(),
             onUpdate: () => listeners.forEach((listener) => listener()),
           }),
-          EditorView.contentAttributes.of({ "aria-label": "日记 Markdown 正文", "data-journal-editor": "true" }),
+          EditorView.contentAttributes.of({ "aria-label": "记录 Markdown 正文", "data-journal-editor": "true" }),
         ],
       }),
     });

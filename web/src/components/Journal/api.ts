@@ -32,11 +32,11 @@ export class JournalAPI {
       if (!response.ok) {
         if (response.status === 401 || response.status === 403) {
           this.identity.freeze();
-          throw new JournalError("登录已失效，未提交内容保留在原账号草稿中", "identity");
+          throw new JournalError("登录已失效，未同步内容保留在原账号的本机副本中", "identity");
         }
         const data = (await response.json().catch(() => ({}))) as { message?: string; code?: number };
         throw new JournalError(
-          data.message || `日记请求失败 (${response.status})`,
+          data.message || `记录请求失败 (${response.status})`,
           response.status === 409 || response.status === 412 || response.status === 404 || data.code === 9 || data.code === 10
             ? "conflict"
             : response.status === 400

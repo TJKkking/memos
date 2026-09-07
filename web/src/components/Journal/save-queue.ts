@@ -27,12 +27,15 @@ export class JournalSaveQueue {
   private persistence: Promise<void> = Promise.resolve();
   private stopped = false;
   private checkpoint = false;
+  private durableDraft?: JournalDraft;
+  private retryNetwork = false;
   private unsubscribe: () => void;
 
   constructor(
     draft: JournalDraft,
     private api: JournalAPI,
     private storage: DraftStorage = journalDrafts,
+    private ready: Promise<void> = Promise.resolve(),
   ) {
     draft = forkJournalDraft(draft);
     this.state = {
@@ -58,6 +61,15 @@ export class JournalSaveQueue {
     const { draft } = this.state;
     return !!draft.pending || fingerprint(draft.fields) !== draft.savedFingerprint || draft.images.length > 0;
   }
+  get active(): boolean {
+    return !this.stopped;
+  }
+  get canLeave(): boolean {
+    return !this.dirty || this.durableDraft === this.state.draft;
+  }
+  get canRetry(): boolean {
+    return !this.stopped && !this.api.identity.frozen && this.retryNetwork && this.state.status === "error";
+  }
   private persist(): Promise<void> {
     // Serialize transactions, and inspect current state when the turn begins so
     // an older successful save cannot delete a newer edit's recovery record.
@@ -74,10 +86,11 @@ export class JournalSaveQueue {
             images: draft.images.map((image) => ({ ...image })),
             pending: draft.pending ? { ...draft.pending, fields: { ...draft.pending.fields } } : undefined,
           });
+          this.durableDraft = draft;
         } else await this.storage.remove(this.state.draft.key);
-        if (this.state.storageError) this.emit({ storageError: "" });
+        this.emit({ storageError: "" });
       })
-      .catch(() => this.emit({ storageError: "本地恢复不可用，请保持页面打开并确认服务器保存，或导出草稿。" }));
+      .catch(() => this.emit({ storageError: "本地恢复不可用，请保持页面打开并确认服务器保存，或导出本机内容。" }));
     return this.persistence;
   }
   private clearTimers(): void {
@@ -115,6 +128,7 @@ export class JournalSaveQueue {
       uploaded: false,
     }));
     this.emit({ draft: { ...this.state.draft, images: [...this.state.draft.images, ...images] } });
+    void this.persist();
     return images.map((image) => `![${image.name.replace(/[[\]\\]/g, "_")}](journal-pending:${image.uid})`).join("\n\n");
   }
   schedule(): void {
@@ -147,7 +161,10 @@ export class JournalSaveQueue {
   }
   private async save(): Promise<boolean> {
     try {
+      await this.ready;
+      if (this.stopped) return false;
       this.api.identity.assert();
+      this.retryNetwork = false;
       if (!this.state.draft.pending) {
         // Keep the Blob until a body version referencing it is confirmed.
         while (true) {
@@ -157,7 +174,9 @@ export class JournalSaveQueue {
           if (!image) break;
           this.emit({ status: "uploading", error: "" });
           await this.persist();
+          if (this.stopped) return false;
           await this.api.upload(this.state.draft, image);
+          if (this.stopped) return false;
           this.api.identity.assert();
           const draft = this.state.draft;
           this.emit({
@@ -210,9 +229,10 @@ export class JournalSaveQueue {
       await this.persist();
       const { draft } = this.state;
       const pending = draft.pending!;
+      if (this.stopped) return false;
       const result = await this.api.save(draft, pending);
       this.api.identity.assert();
-      if (result.trashed || result.purged) throw new JournalError("此日记已被移入回收站或永久删除。请另存未提交内容。", "conflict");
+      if (result.trashed || result.purged) throw new JournalError("此记录已被移入回收站或永久删除。请另存未提交内容。", "conflict");
       const current = this.state.draft;
       const savedFingerprint = fingerprint(pending.fields);
       const confirmedImages = new Set(attachmentUids(pending.fields.content));
@@ -235,6 +255,7 @@ export class JournalSaveQueue {
       return true;
     } catch (error) {
       const kind = error instanceof JournalError ? error.kind : "network";
+      this.retryNetwork = kind === "network";
       this.emit({
         ...(kind === "invalid" || kind === "conflict"
           ? {
@@ -246,7 +267,7 @@ export class JournalSaveQueue {
             }
           : {}),
         status: kind === "identity" ? "paused" : kind === "conflict" ? "conflict" : "error",
-        error: error instanceof Error ? error.message : "保存未确认，草稿已保留。请重试。",
+        error: error instanceof Error ? error.message : "保存未确认，本机内容已保留。请重试。",
       });
       await this.persist();
       return false;
@@ -267,11 +288,11 @@ export class JournalSaveQueue {
   }
   pause(): void {
     this.clearTimers();
-    this.emit({ status: "paused", error: "登录身份已变化，已暂停写入并保留原账号草稿。" });
+    this.emit({ status: "paused", error: "登录身份已变化，已暂停写入并保留原账号本机内容。" });
     void this.persist();
   }
   async discard(): Promise<void> {
-    if (this.state.draft.pending && this.state.status !== "conflict") throw new JournalError("先核对结果未知的保存请求，再放弃草稿。");
+    if (this.state.draft.pending && this.state.status !== "conflict") throw new JournalError("先核对结果未知的保存请求，再放弃本机内容。");
     this.stopped = true;
     this.clearTimers();
     await this.inFlight;
@@ -284,11 +305,11 @@ export class JournalSaveQueue {
   async persistNow(): Promise<void> {
     await this.persist();
   }
-  dispose(): void {
+  dispose(persist = true): void {
     this.stopped = true;
     this.clearTimers();
     this.unsubscribe();
-    void this.persist();
+    if (persist) void this.persist();
   }
 }
 

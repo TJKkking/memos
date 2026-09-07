@@ -8,8 +8,8 @@ function openDatabase(): Promise<IDBDatabase> {
     const request = indexedDB.open(DATABASE, 1);
     request.onupgradeneeded = () => request.result.createObjectStore(STORE, { keyPath: "key" });
     request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error ?? new Error("无法打开本地草稿存储"));
-    request.onblocked = () => reject(new Error("本地草稿存储被其他页面占用"));
+    request.onerror = () => reject(request.error ?? new Error("无法打开本地本机内容存储"));
+    request.onblocked = () => reject(new Error("本地本机内容存储被其他页面占用"));
   });
 }
 
@@ -24,7 +24,7 @@ async function transact<T>(mode: IDBTransactionMode, run: (store: IDBObjectStore
     };
     transaction.onerror = transaction.onabort = () => {
       database.close();
-      reject(transaction.error ?? new Error("本地草稿写入失败"));
+      reject(transaction.error ?? new Error("本地本机内容写入失败"));
     };
   });
 }

@@ -7,19 +7,20 @@ import { exportJournalDraft, journalDrafts } from "./drafts";
 import { JournalCodeMirror } from "./JournalCodeMirror";
 import { JournalMarkdown } from "./JournalMarkdown";
 import { registerJournalLeaveGuard } from "./leave-guard";
-import { copyJournalDraft, JournalSaveQueue } from "./save-queue";
+import { journalSync } from "./runtime";
+import { copyJournalDraft } from "./save-queue";
 import { useJournalAPI } from "./session";
 import { type JournalDraft, type JournalEntry, journalToday } from "./types";
 import { JournalButton, JournalDialog, JournalErrorNotice } from "./ui";
 
 const statusText = {
-  saved: "全部已保存",
-  dirty: "有改动，等待保存",
-  saving: "正在保存正文…",
-  uploading: "图片正在上传，内容尚未全部保存…",
-  error: "保存未确认，本地草稿已保留",
-  conflict: "检测到其他版本，已暂停保存",
-  paused: "登录失效，已暂停保存",
+  saved: "已同步",
+  dirty: "正在保存…",
+  saving: "正在同步…",
+  uploading: "正在上传图片…",
+  error: "等待同步",
+  conflict: "有其他版本待处理",
+  paused: "请登录后继续同步",
 };
 
 export function JournalEditor({
@@ -32,7 +33,7 @@ export function JournalEditor({
   onRead?: (uid: string) => void;
 }) {
   const api = useJournalAPI();
-  const [queue] = useState(() => new JournalSaveQueue(initialDraft, api));
+  const [queue] = useState(() => journalSync.acquire(initialDraft, api));
   const state = useSyncExternalStore(queue.subscribe, queue.snapshot);
   const { draft } = state;
   const controller = useRef<EditorController | null>(null);
@@ -47,20 +48,20 @@ export function JournalEditor({
   const navigate = useNavigate();
   const refresh = useRefreshJournal();
   const blocker = useBlocker(
-    ({ currentLocation, nextLocation }) => !allowed.current && queue.dirty && currentLocation.pathname !== nextLocation.pathname,
+    ({ currentLocation, nextLocation }) => !allowed.current && !queue.canLeave && currentLocation.pathname !== nextLocation.pathname,
   );
 
   useEffect(() => {
     const unregister = registerJournalLeaveGuard(async () => {
       await queue.persistNow();
-      if (!queue.dirty) return true;
+      if (queue.canLeave) return true;
       return new Promise<boolean>((resolve) => {
         leaveResolve.current = resolve;
         setLeaveOpen(true);
       });
     });
     const close = (event: BeforeUnloadEvent) => {
-      if (queue.dirty) {
+      if (!queue.canLeave) {
         void queue.persistNow();
         event.preventDefault();
         event.returnValue = "";
@@ -98,7 +99,7 @@ export function JournalEditor({
     if (queue.dirty) queue.schedule();
     return () => {
       unregister();
-      queue.dispose();
+      journalSync.release(queue);
       window.removeEventListener("beforeunload", close);
       window.removeEventListener("online", online);
       window.removeEventListener("focus", focus);
@@ -108,8 +109,10 @@ export function JournalEditor({
 
   useEffect(() => {
     if (blocker.state === "blocked") {
-      void queue.persistNow();
-      setLeaveOpen(true);
+      void queue.persistNow().then(() => {
+        if (queue.canLeave) blocker.proceed();
+        else setLeaveOpen(true);
+      });
     }
   }, [blocker.state, queue]);
 
@@ -147,10 +150,6 @@ export function JournalEditor({
       setNotice(error);
     }
   };
-  const saveAndRead = async () => {
-    const saved = await queue.flush(true);
-    if (saved && !queue.dirty) onRead?.(queue.snapshot().draft.uid);
-  };
   const copy = () =>
     perform(async () => {
       const copied = await copyJournalDraft(queue.snapshot().draft, api);
@@ -166,29 +165,11 @@ export function JournalEditor({
   const today = journalToday(timeZone);
 
   return (
-    <section className="space-y-4" aria-label="日记编辑器">
+    <section className="space-y-4" aria-label="记录编辑器">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-lg font-semibold">{draft.exists ? "编辑日记" : "新日记"}</h2>
+        <h2 className="text-lg font-semibold">{draft.exists ? "编辑记录" : "新记录"}</h2>
         <div className="flex gap-2">
           <JournalButton onClick={() => setPreview(!preview)}>{preview ? "继续编辑" : "预览"}</JournalButton>
-          <JournalButton
-            primary
-            onClick={() => {
-              void queue.flush(true);
-            }}
-            disabled={busy || state.status === "paused"}
-          >
-            保存
-          </JournalButton>
-          {onRead && (
-            <JournalButton
-              onClick={() => {
-                void saveAndRead();
-              }}
-            >
-              保存并阅读
-            </JournalButton>
-          )}
         </div>
       </div>
       <div className="flex flex-wrap items-center gap-3">
@@ -208,7 +189,7 @@ export function JournalEditor({
         )}
       </div>
       <input
-        aria-label="日记标题（可选）"
+        aria-label="记录标题（可选）"
         placeholder="标题（可选）"
         value={draft.fields.title}
         onChange={(event) => queue.edit({ ...draft.fields, title: Array.from(event.target.value).slice(0, 120).join("") })}
@@ -244,12 +225,18 @@ export function JournalEditor({
               event.target.value = "";
             }}
           />
-          <span className="text-xs text-muted-foreground">支持粘贴、拖拽 · Ctrl/⌘ S 保存</span>
+          <span className="text-xs text-muted-foreground">自动保存 · 支持粘贴、拖拽图片</span>
         </div>
       </div>
       <div className="flex flex-wrap items-center justify-between gap-3 text-sm" aria-live="polite">
         <span>
-          {state.status === "saved" && queue.dirty ? "仍有未提交内容" : statusText[state.status]}
+          {!queue.dirty && !draft.exists
+            ? "自动保存"
+            : queue.dirty && queue.canLeave && ["dirty", "error"].includes(state.status)
+              ? "已保存在本机，等待同步"
+              : state.status === "saved" && queue.dirty
+                ? "正在保存…"
+                : statusText[state.status]}
           {imagePending > 0 && ` · ${imagePending} 张图片待上传`}
         </span>
         <span className="text-muted-foreground">{Array.from(draft.fields.content).length.toLocaleString()} 字符</span>
@@ -262,14 +249,14 @@ export function JournalEditor({
               void queue.flush(true);
             }}
           >
-            按原请求重试
+            重试同步
           </JournalButton>
           <JournalButton
             onClick={() => {
               void perform(() => exportJournalDraft(queue.snapshot().draft));
             }}
           >
-            导出未提交草稿
+            导出本机内容
           </JournalButton>
         </div>
       )}
@@ -298,13 +285,13 @@ export function JournalEditor({
                 void perform(() => exportJournalDraft(draft));
               }}
             >
-              导出本地草稿
+              导出本机内容
             </JournalButton>
           </div>
           {server && (
             <div className="space-y-3 rounded-lg bg-muted/40 p-3">
               <p className="text-sm font-medium">
-                服务器版本 {server.metadata.version} · {server.metadata.entryDate} · {server.metadata.title || "无标题日记"}
+                服务器版本 {server.metadata.version} · {server.metadata.entryDate} · {server.metadata.title || "无标题记录"}
               </p>
               <JournalMarkdown content={server.content} />
               <div className="flex flex-wrap gap-2">
@@ -318,7 +305,7 @@ export function JournalEditor({
                     }
                   }}
                 >
-                  用本地内容条件替换
+                  使用本机版本
                 </JournalButton>
                 <JournalButton
                   disabled={busy}
@@ -340,8 +327,8 @@ export function JournalEditor({
         </div>
       )}
       {leaveOpen && (
-        <JournalDialog title="还有未提交的日记" onClose={() => completeLeave(false)}>
-          <p className="mb-4 text-sm">先处理这份草稿，再离开编辑器。服务器确认前不会把未提交内容当作已保存。</p>
+        <JournalDialog title="内容尚未安全保存" onClose={() => completeLeave(false)}>
+          <p className="mb-4 text-sm">本机保存未完成。请重试保存，或导出内容后离开。</p>
           <JournalErrorNotice error={notice || state.error} />
           <div className="mt-4 flex flex-wrap gap-2">
             <JournalButton
@@ -353,7 +340,7 @@ export function JournalEditor({
                 });
               }}
             >
-              保存后离开
+              重试保存
             </JournalButton>
             <JournalButton
               disabled={busy}
@@ -365,18 +352,18 @@ export function JournalEditor({
                 });
               }}
             >
-              导出草稿后离开
+              导出后离开
             </JournalButton>
             <JournalButton
               disabled={busy || !!state.storageError}
               onClick={() => {
                 void perform(async () => {
                   await queue.persistNow();
-                  completeLeave(true);
+                  if (queue.canLeave) completeLeave(true);
                 });
               }}
             >
-              保留本地草稿并离开
+              重试本机保存
             </JournalButton>
             <JournalButton
               danger

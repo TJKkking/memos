@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { Outlet, ScrollRestoration } from "react-router-dom";
+import { JournalSyncHost } from "./components/Journal/JournalSyncHost";
 import { useInstance } from "./contexts/InstanceContext";
 import { MemoFilterProvider } from "./contexts/MemoFilterContext";
 import useNavigateTo from "./hooks/useNavigateTo";
@@ -63,6 +64,7 @@ const App = () => {
       <MemoFilterProvider>
         <Outlet />
       </MemoFilterProvider>
+      <JournalSyncHost />
       <ScrollRestoration />
     </>
   );

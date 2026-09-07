@@ -53,9 +53,9 @@ export function JournalSessionBoundary({ children }: { children: ReactNode }) {
   if (!owner || frozen)
     return (
       <div className="mx-auto max-w-lg p-8 space-y-4" role="alert">
-        <h1 className="text-xl font-medium">日记已暂停</h1>
-        <p>登录身份已变化。正文与图片已隐藏，未提交内容留在原账号的本地恢复草稿中。</p>
-        <p>重新登录原账号后，再进入日记恢复。不同账号的草稿不会混在一起。</p>
+        <h1 className="text-xl font-medium">记录已暂停</h1>
+        <p>登录身份已变化。正文与图片已隐藏，未同步内容已保留在原账号的本机副本中。</p>
+        <p>重新登录原账号后，再进入记录继续同步。</p>
         <Link className="text-primary underline" to="/auth">
           前往登录
         </Link>
@@ -69,6 +69,6 @@ export function JournalSessionBoundary({ children }: { children: ReactNode }) {
 
 export function useJournalAPI(): JournalAPI {
   const api = useContext(JournalSession);
-  if (!api) throw new Error("日记需要登录会话");
+  if (!api) throw new Error("记录需要登录会话");
   return api;
 }

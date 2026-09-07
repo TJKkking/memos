@@ -19,6 +19,7 @@ vi.mock("@/contexts/MemoFilterContext", () => ({
 vi.mock("@/hooks/useNavigateTo", () => ({ default: () => vi.fn() }));
 vi.mock("@/hooks/useUserLocale", () => ({ useUserLocale: vi.fn() }));
 vi.mock("@/hooks/useUserTheme", () => ({ useUserTheme: vi.fn() }));
+vi.mock("@/components/Journal/JournalSyncHost", () => ({ JournalSyncHost: () => null }));
 vi.mock("@/utils/oauth", () => ({ cleanupExpiredOAuthState: vi.fn() }));
 
 describe("scroll restoration", () => {

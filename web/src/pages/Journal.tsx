@@ -1,9 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
-import { downloadBlob, draftBytes, exportJournalDraft, journalDrafts } from "@/components/Journal/drafts";
+import { Link, Navigate, useLocation, useNavigate, useParams } from "react-router-dom";
+import { downloadBlob, exportJournalDraft, journalDrafts } from "@/components/Journal/drafts";
 import { JournalEditor } from "@/components/Journal/JournalEditor";
 import { JournalMarkdown } from "@/components/Journal/JournalMarkdown";
+import { journalSync } from "@/components/Journal/runtime";
 import { useJournalAPI } from "@/components/Journal/session";
 import { type JournalDraft, type JournalRevision, type JournalSummary, journalToday, newJournalDraft } from "@/components/Journal/types";
 import { JournalButton, JournalDialog, JournalErrorNotice } from "@/components/Journal/ui";
@@ -27,7 +28,7 @@ function EntryList({
       {entries.map((entry) => {
         const children = (
           <>
-            <span className="block text-base font-medium">{entry.title || "无标题日记"}</span>
+            <span className="block text-base font-medium">{entry.title || "无标题记录"}</span>
             <span className="mt-1 block text-xs text-muted-foreground">
               {entry.entryDate} · 写于 {formatTime(entry.createTime, timeZone)}
               {entry.imageCount > 0 && ` · ${entry.imageCount} 张图片`}
@@ -61,36 +62,65 @@ export function JournalDayPage() {
   const today = journalToday(timeZone);
   const selected = date || today;
   const list = useJournalEntries({ date: selected });
-  const [draft, setDraft] = useState<JournalDraft>();
+  const local = useQuery({
+    queryKey: ["journal", api.identity.owner, "drafts"],
+    queryFn: () => journalDrafts.list(api.identity.owner),
+    refetchInterval: 1000,
+  });
   const navigate = useNavigate();
-  useEffect(() => {
-    setDraft(undefined);
-  }, [selected]);
+  const [createError, setCreateError] = useState<unknown>();
   if (!date && settings.data) return <Navigate to={`/journal/day/${today}`} replace />;
-  if (draft)
-    return <JournalEditor key={draft.uid} initialDraft={draft} timeZone={timeZone} onRead={(uid) => navigate(`/journal/entries/${uid}`)} />;
-  const entries = list.data?.pages.flatMap((page) => page.entries ?? []) ?? [];
+  const pending = (local.data ?? []).filter((item) => item.fields.entryDate === selected);
+  const pendingByUID = new Map<string, JournalDraft>();
+  for (const item of pending) if (!pendingByUID.has(item.uid)) pendingByUID.set(item.uid, item);
+  const entries = (list.data?.pages.flatMap((page) => page.entries ?? []) ?? []).filter((item) => !pendingByUID.has(item.uid));
+  const localEntries: JournalSummary[] = [...pendingByUID.values()].map((item) => ({
+    uid: item.uid,
+    entryDate: item.fields.entryDate,
+    title: item.fields.title,
+    version: item.version,
+    imageCount: item.images.length,
+    updateTime: new Date(item.modifiedAt).toISOString(),
+  }));
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between gap-3">
         <div>
           <h2 className="text-xl font-semibold">{selected === today ? "今天" : selected}</h2>
-          <p className="mt-1 text-sm text-muted-foreground">一天可以写多篇，每篇独立保存。</p>
         </div>
-        <JournalButton primary onClick={() => setDraft(newJournalDraft(api.identity.owner, selected))}>
-          写一篇
+        <JournalButton
+          primary
+          onClick={() => {
+            const draft = newJournalDraft(api.identity.owner, selected);
+            void journalDrafts
+              .put(draft)
+              .then(() => {
+                navigate(`/journal/drafts/${draft.draftId}`, { state: { entryUid: draft.uid } });
+              })
+              .catch(setCreateError);
+          }}
+        >
+          新建记录
         </JournalButton>
       </div>
-      <JournalErrorNotice error={list.error || settings.error} />
-      {list.isPending ? (
-        <p className="text-sm text-muted-foreground">正在读取日期列表…</p>
+      <JournalErrorNotice error={createError || list.error || settings.error} />
+      {localEntries.length > 0 && (
+        <EntryList
+          entries={localEntries}
+          timeZone={timeZone}
+          onSelect={(entry) => {
+            const item = pendingByUID.get(entry.uid)!;
+            navigate(`/journal/drafts/${item.draftId}`, { state: { entryUid: item.uid } });
+          }}
+        />
+      )}
+      {list.isPending && !localEntries.length ? (
+        <p className="text-sm text-muted-foreground">正在读取记录…</p>
       ) : entries.length ? (
         <EntryList entries={entries} timeZone={timeZone} />
-      ) : (
-        <div className="rounded-xl border border-dashed border-border p-10 text-center text-muted-foreground">
-          这一天还没有日记。点“写一篇”开始。
-        </div>
-      )}
+      ) : !localEntries.length ? (
+        <div className="rounded-xl border border-dashed border-border p-10 text-center text-muted-foreground">这一天还没有记录。</div>
+      ) : null}
       {list.hasNextPage && (
         <JournalButton
           onClick={() => {
@@ -133,25 +163,30 @@ export function JournalEntryPage() {
         }}
       />
     );
-  if (entry.isPending) return <p>正在读取日记…</p>;
-  if (!entry.data) return <JournalErrorNotice error={entry.error || "日记不存在或无法读取"} />;
+  if (entry.isPending) return <p>正在读取记录…</p>;
+  if (!entry.data) return <JournalErrorNotice error={entry.error || "记录不存在或无法读取"} />;
   const current = entry.data;
   const metadata = current.metadata;
   const edit = async () => {
     try {
+      const active = journalSync.find(api.identity.owner, uid);
+      if (active) {
+        setDraft(active.snapshot().draft);
+        return;
+      }
       const drafts = (await journalDrafts.list(api.identity.owner)).filter((item) => item.uid === uid);
-      if (drafts.length && window.confirm("此日记有未提交的本地草稿。打开待恢复草稿列表？取消则从服务器版本开始编辑，原草稿仍会保留。")) {
-        navigate("/journal/drafts");
+      if (drafts.length) {
+        setDraft(drafts[0]);
         return;
       }
       setDraft(newJournalDraft(api.identity.owner, metadata.entryDate, current));
     } catch {
       setDraft(newJournalDraft(api.identity.owner, metadata.entryDate, current));
-      setError("本地恢复存储不可用，请确认服务器保存。");
+      setError("无法在本机保存，请保持页面打开，等待同步完成。");
     }
   };
   const trash = async () => {
-    if (!window.confirm("将这篇日记移入回收站？正文、历史和图片仍可恢复。")) return;
+    if (!window.confirm("将这条记录移入回收站？正文、历史和图片仍可恢复。")) return;
     setBusy(true);
     try {
       await api.action(uid, String(metadata.version), "trash");
@@ -195,16 +230,16 @@ export function JournalEntryPage() {
         </div>
       </div>
       <header>
-        <h1 className="text-2xl font-semibold">{metadata.title || "无标题日记"}</h1>
+        <h1 className="text-2xl font-semibold">{metadata.title || "无标题记录"}</h1>
         <p className="mt-2 text-xs text-muted-foreground">
           {metadata.entryDate} · 写于 {formatTime(metadata.createTime, timeZone)} · 最近保存 {formatTime(metadata.updateTime, timeZone)}
         </p>
-        {metadata.deleteTime && <p className="mt-3 text-sm text-amber-700">这篇日记位于回收站，恢复后可以编辑。</p>}
+        {metadata.deleteTime && <p className="mt-3 text-sm text-amber-700">这条记录位于回收站，恢复后可以编辑。</p>}
       </header>
       <JournalErrorNotice error={error} />
       <JournalMarkdown content={current.content} />
       <div className="border-t border-border pt-4">
-        <JournalButton onClick={() => navigate(`/journal/day/${journalToday(timeZone)}`)}>去今天再写一篇</JournalButton>
+        <JournalButton onClick={() => navigate(`/journal/day/${journalToday(timeZone)}`)}>返回今天</JournalButton>
       </div>
       {history && (
         <JournalHistory
@@ -271,7 +306,7 @@ function JournalHistory({
   return (
     <JournalDialog title="历史版本" onClose={onClose}>
       <div className="space-y-4">
-        <p className="text-sm text-muted-foreground">自动保存保留最新正文；历史约每 5 分钟及显式保存时记录，不包含每次键击。</p>
+        <p className="text-sm text-muted-foreground">选择一个版本查看或恢复。</p>
         <JournalErrorNotice error={error || revisions.error} />
         <div className="max-h-56 divide-y divide-border overflow-y-auto">
           {revisions.data?.pages
@@ -286,7 +321,7 @@ function JournalHistory({
                   void read(revision);
                 }}
               >
-                {formatTime(revision.createTime, timeZone)} · {revision.title || "无标题日记"} · {revision.entryDate}
+                {formatTime(revision.createTime, timeZone)} · {revision.title || "无标题记录"} · {revision.entryDate}
               </button>
             ))}
         </div>
@@ -303,7 +338,7 @@ function JournalHistory({
         {selected && (
           <div className="space-y-4 border-t border-border pt-4">
             <p className="font-medium">
-              {selected.entryDate} · {selected.title || "无标题日记"}
+              {selected.entryDate} · {selected.title || "无标题记录"}
             </p>
             <JournalMarkdown content={selected.content} />
             <JournalButton
@@ -315,7 +350,7 @@ function JournalHistory({
             >
               恢复此版本
             </JournalButton>
-            {trashed && <p className="text-xs text-muted-foreground">先从回收站恢复日记，再选择历史版本。</p>}
+            {trashed && <p className="text-xs text-muted-foreground">先从回收站恢复记录，再选择历史版本。</p>}
           </div>
         )}
       </div>
@@ -331,8 +366,7 @@ export function JournalSearchPage() {
   const entries = result.data?.pages.flatMap((page) => page.entries ?? []) ?? [];
   return (
     <div className="space-y-5">
-      <h1 className="text-xl font-semibold">搜索日记</h1>
-      <p className="text-sm text-muted-foreground">仅搜索未删除日记的标题和正文；结果不展开正文。</p>
+      <h1 className="text-xl font-semibold">搜索记录</h1>
       <form
         onSubmit={(event) => {
           event.preventDefault();
@@ -341,12 +375,12 @@ export function JournalSearchPage() {
         className="flex gap-2"
       >
         <input
-          aria-label="日记搜索关键词"
+          aria-label="记录搜索关键词"
           autoComplete="off"
           value={input}
           onChange={(event) => setInput(event.target.value)}
           className="min-w-0 flex-1 rounded-lg border border-border bg-background px-3 py-2"
-          placeholder="输入关键词"
+          placeholder="搜索记录"
         />
         <JournalButton type="submit" primary>
           搜索
@@ -359,7 +393,7 @@ export function JournalSearchPage() {
         ) : entries.length ? (
           <EntryList entries={entries} timeZone={settings.data?.timeZone || "UTC"} />
         ) : (
-          <p className="text-muted-foreground">没有找到匹配的日记。</p>
+          <p className="text-muted-foreground">没有找到匹配的记录。</p>
         ))}
       {result.hasNextPage && (
         <JournalButton
@@ -385,14 +419,14 @@ export function JournalTrashPage() {
   const entries = result.data?.pages.flatMap((page) => page.entries ?? []) ?? [];
   const action = async (kind: "restore" | "purge") => {
     if (!selected) return;
-    if (kind === "purge" && !window.confirm("永久删除这篇日记、所有历史及图片？此操作无法在应用内撤销。")) return;
+    if (kind === "purge" && !window.confirm("永久删除这条记录、所有历史及图片？此操作无法在应用内撤销。")) return;
     setBusy(true);
     setError(undefined);
     try {
       await api.action(selected.uid, String(selected.version), kind);
       if (kind === "purge") {
         const draft = (await journalDrafts.list(api.identity.owner)).find((item) => item.uid === selected.uid);
-        if (draft) setError("服务器内容已永久删除，本机仍有未提交草稿，请到待恢复草稿中选择另存或放弃。");
+        if (draft) setError("记录已永久删除。本机仍有未同步的修改，可到“待同步内容”中另存或删除。");
       }
       setSelected(undefined);
       await refresh();
@@ -405,7 +439,7 @@ export function JournalTrashPage() {
   return (
     <div className="space-y-5">
       <h1 className="text-xl font-semibold">回收站</h1>
-      <p className="text-sm text-muted-foreground">日记、历史和图片保留在这里，不会自动清空。</p>
+      <p className="text-sm text-muted-foreground">记录、历史和图片保留在这里，不会自动清空。</p>
       <JournalErrorNotice error={error || result.error} />
       <EntryList entries={entries} timeZone={settings.data?.timeZone || "UTC"} onSelect={setSelected} />
       {!result.isPending && !entries.length && <p className="text-muted-foreground">回收站为空。</p>}
@@ -419,7 +453,7 @@ export function JournalTrashPage() {
         </JournalButton>
       )}
       {selected && (
-        <JournalDialog title={selected.title || "无标题日记"} onClose={() => setSelected(undefined)}>
+        <JournalDialog title={selected.title || "无标题记录"} onClose={() => setSelected(undefined)}>
           <p className="mb-4">所属日期：{selected.entryDate}</p>
           <div className="flex flex-wrap gap-2">
             <Link to={`/journal/entries/${selected.uid}`} className="rounded-lg border border-border px-3 py-2 text-sm">
@@ -432,7 +466,7 @@ export function JournalTrashPage() {
                 void action("restore");
               }}
             >
-              恢复日记
+              恢复记录
             </JournalButton>
             <JournalButton
               danger
@@ -452,22 +486,41 @@ export function JournalTrashPage() {
 
 export function JournalDraftsPage() {
   const { uid } = useParams();
+  const location = useLocation();
+  const entryUid = (location.state as { entryUid?: string } | null)?.entryUid;
   const api = useJournalAPI();
   const settings = useJournalSettings();
   const result = useQuery({
     queryKey: ["journal", api.identity.owner, "drafts"],
     queryFn: () => journalDrafts.list(api.identity.owner),
+    refetchInterval: 1000,
     retry: false,
     gcTime: 0,
   });
   const [error, setError] = useState<unknown>();
-  const [recovered, setRecovered] = useState<JournalDraft>();
+  const [recovered, setRecovered] = useState<{ route: string; draft: JournalDraft }>();
   const navigate = useNavigate();
-  const draft = result.data?.find((item) => item.draftId === uid);
+  const live = uid ? journalSync.findDraft(api.identity.owner, uid)?.snapshot().draft : undefined;
+  const local = result.data?.find((item) => item.draftId === uid);
+  const targetUID = live?.uid || local?.uid || entryUid;
+  const latest = targetUID ? result.data?.find((item) => item.uid === targetUID) : undefined;
+  const saved = useQuery({
+    queryKey: ["journal", api.identity.owner, "entry", targetUID],
+    queryFn: () => api.entry(targetUID!),
+    enabled: !!targetUID && !live && !latest && !result.isPending,
+    retry: false,
+  });
+  const [serverDraft, setServerDraft] = useState<JournalDraft>();
   useEffect(() => {
-    if (uid && draft && recovered?.draftId !== uid) setRecovered(draft);
+    if (targetUID && saved.data?.metadata && !live && !latest) {
+      setServerDraft(newJournalDraft(api.identity.owner, saved.data.metadata.entryDate, saved.data));
+    }
+  }, [targetUID, saved.data, live, latest, api.identity.owner]);
+  const draft = live || latest || (serverDraft?.uid === targetUID ? serverDraft : undefined);
+  useEffect(() => {
+    if (uid && draft && recovered?.route !== uid) setRecovered({ route: uid, draft });
   }, [uid, draft, recovered]);
-  const activeDraft = recovered?.draftId === uid ? recovered : draft;
+  const activeDraft = recovered && recovered.route === uid ? recovered.draft : draft;
   if (uid && activeDraft)
     return (
       <JournalEditor
@@ -477,17 +530,18 @@ export function JournalDraftsPage() {
         onRead={(entry) => navigate(`/journal/entries/${entry}`)}
       />
     );
+  if (uid && (result.isPending || (targetUID && saved.isPending))) return <p>正在读取记录…</p>;
   return (
     <div className="space-y-5">
-      <h1 className="text-xl font-semibold">待恢复草稿</h1>
-      <p className="text-sm text-muted-foreground">仅此浏览器、当前账号的未提交内容。草稿不会自动过期；保存确认后会移除本地副本。</p>
-      <JournalErrorNotice error={error || result.error || (uid && !result.isPending && !draft ? "未找到这份本地草稿。" : undefined)} />
+      <h1 className="text-xl font-semibold">待同步内容</h1>
+      <p className="text-sm text-muted-foreground">这些内容已保存在此浏览器，尚未完成同步。</p>
+      <JournalErrorNotice error={error || result.error || (uid && !result.isPending && !draft ? "未找到这份本机内容。" : undefined)} />
       {result.data?.map((item) => (
         <div key={item.key} className="space-y-3 rounded-lg border border-border p-4">
-          <p className="font-medium">{item.fields.title || "无标题日记"}</p>
+          <p className="font-medium">{item.fields.title || "无标题记录"}</p>
           <p className="text-xs text-muted-foreground">
-            {item.fields.entryDate} · {new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(draftBytes(item) / 1024)} KiB ·{" "}
-            {item.images.length} 张本地图片 · {formatTime(new Date(item.modifiedAt).toISOString(), settings.data?.timeZone || "UTC")}
+            {item.fields.entryDate} · {formatTime(new Date(item.modifiedAt).toISOString(), settings.data?.timeZone || "UTC")}
+            {item.images.length > 0 && ` · ${item.images.length} 张图片`}
           </p>
           <div className="flex flex-wrap gap-2">
             <JournalButton
@@ -497,31 +551,31 @@ export function JournalDraftsPage() {
                   // Fetch metadata before opening a recovered existing draft; the queue
                   // still uses its original base version so stale text cannot overwrite.
                   if (item.exists && !item.pending) await api.entry(item.uid);
-                  setRecovered(item);
-                  navigate(`/journal/drafts/${item.draftId}`);
+                  setRecovered({ route: item.draftId, draft: item });
+                  navigate(`/journal/drafts/${item.draftId}`, { state: { entryUid: item.uid } });
                 } catch (failure) {
                   setError(failure);
-                  setRecovered(item);
-                  navigate(`/journal/drafts/${item.draftId}`);
+                  setRecovered({ route: item.draftId, draft: item });
+                  navigate(`/journal/drafts/${item.draftId}`, { state: { entryUid: item.uid } });
                 }
               }}
             >
-              恢复编辑
+              继续编辑
             </JournalButton>
             <JournalButton
               onClick={() => {
                 void exportJournalDraft(item).catch(setError);
               }}
             >
-              导出草稿
+              导出副本
             </JournalButton>
             <JournalButton
               danger
               disabled={!!item.pending}
               onClick={async () => {
-                if (window.confirm("删除这份未提交的本地草稿及图片？服务器日记不受影响。")) {
+                if (window.confirm("删除这份尚未同步的内容及图片？已同步的记录不受影响。")) {
                   try {
-                    await journalDrafts.remove(item.key);
+                    await journalSync.discard(item);
                     await result.refetch();
                   } catch (failure) {
                     setError(failure);
@@ -529,13 +583,13 @@ export function JournalDraftsPage() {
                 }
               }}
             >
-              删除本地草稿
+              删除本机副本
             </JournalButton>
           </div>
-          {item.pending && <p className="text-xs text-muted-foreground">上次保存结果未知，请恢复编辑并按原请求重试。</p>}
+          {item.pending && <p className="text-xs text-muted-foreground">同步尚未确认，可继续编辑以完成同步。</p>}
         </div>
       ))}
-      {!result.isPending && !result.data?.length && <p className="text-muted-foreground">没有待恢复草稿。</p>}
+      {!result.isPending && !result.data?.length && <p className="text-muted-foreground">没有待同步的内容。</p>}
     </div>
   );
 }
@@ -564,7 +618,7 @@ export function JournalExportPage() {
       );
       api.identity.assert();
       downloadBlob(blob, `journal-export-${journalToday(settings.data?.timeZone || "UTC")}.zip`);
-      setMessage("导出已完整接收，已开始下载 ZIP。");
+      setMessage("导出完成，已开始下载。");
     } catch (failure) {
       setError(failure instanceof Error && failure.name === "AbortError" ? "导出已取消" : failure);
     } finally {
@@ -574,11 +628,8 @@ export function JournalExportPage() {
   useEffect(() => () => controller?.abort(), [controller]);
   return (
     <div className="max-w-xl space-y-6">
-      <h1 className="text-xl font-semibold">导出日记</h1>
-      <p className="text-sm text-muted-foreground">
-        ZIP 包含 Markdown、图片与校验清单。默认导出全部未删除日记的当前版本。单次限 ZIP32 范围（约 4 GiB、65,535
-        个文件以内）；较大的日记库请按日期分批导出。
-      </p>
+      <h1 className="text-xl font-semibold">导出记录</h1>
+      <p className="text-sm text-muted-foreground">将记录和图片下载为 ZIP 文件。留空日期即可导出全部记录。</p>
       <div className="flex flex-wrap gap-4">
         <label className="text-sm">
           开始日期（可空）
@@ -623,18 +674,18 @@ export function JournalExportPage() {
             void run();
           }}
         >
-          {controller ? "正在生成和接收 ZIP…" : "导出 ZIP"}
+          {controller ? "正在导出…" : "导出 ZIP"}
         </JournalButton>
         {controller && <JournalButton onClick={() => controller.abort()}>取消</JournalButton>}
       </div>
       <div className="space-y-3 border-t border-border pt-6">
-        <h2 className="font-semibold">日记时区</h2>
+        <h2 className="font-semibold">记录时区</h2>
         <p className="text-sm text-muted-foreground">
-          当前：{settings.data?.timeZone || "加载中…"}。更改只影响“今天”和时间显示，不改变已有日记的所属日期。
+          当前：{settings.data?.timeZone || "加载中…"}。更改只影响“今天”和时间显示，不改变已有记录的所属日期。
         </p>
         <div className="flex gap-2">
           <input
-            aria-label="日记 IANA 时区"
+            aria-label="记录时区"
             placeholder="例如 Asia/Shanghai"
             value={timeZone}
             onChange={(event) => setTimeZone(event.target.value)}

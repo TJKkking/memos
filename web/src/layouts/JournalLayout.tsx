@@ -23,16 +23,16 @@ function JournalNavigation() {
   const navigation = (
     <div className="space-y-6 p-4">
       <div>
-        <h1 className="text-xl font-semibold">日记</h1>
+        <h1 className="text-xl font-semibold">记录</h1>
         <p className="mt-1 text-xs text-muted-foreground">留给自己的文字</p>
       </div>
-      <nav className="space-y-1" aria-label="日记导航">
+      <nav className="space-y-1" aria-label="记录导航">
         {[
           [`/journal/day/${today}`, "今天"],
-          ["/journal/search", "搜索日记"],
-          ["/journal/drafts", "待恢复草稿"],
+          ["/journal/search", "搜索记录"],
+          ["/journal/drafts", "待同步内容"],
           ["/journal/trash", "回收站"],
-          ["/journal/export", "导出日记"],
+          ["/journal/export", "导出记录"],
         ].map(([path, label]) => (
           <NavLink
             key={path}
@@ -72,7 +72,7 @@ function JournalNavigation() {
               <Link
                 key={date}
                 to={`/journal/day/${date}`}
-                aria-label={`${date}${number ? `，${number} 篇日记` : ""}`}
+                aria-label={`${date}${number ? `，${number} 条记录` : ""}`}
                 className={`flex h-9 flex-col items-center justify-center rounded-md hover:bg-muted ${date === today ? "ring-1 ring-primary" : ""} ${location.pathname.endsWith(date) ? "bg-accent" : ""}`}
               >
                 {i + 1}
@@ -84,13 +84,13 @@ function JournalNavigation() {
         <p className="text-xs text-muted-foreground">圆点表示当天有记录</p>
         <JournalErrorNotice error={error || dates.error} />
       </div>
-      <p className="text-xs text-muted-foreground">日记时区：{settings?.timeZone || "加载中…"}</p>
+      <p className="text-xs text-muted-foreground">记录时区：{settings?.timeZone || "加载中…"}</p>
     </div>
   );
   return (
     <>
       <MobileHeader>
-        <JournalButton onClick={() => setOpen(!open)}>日期与日记导航</JournalButton>
+        <JournalButton onClick={() => setOpen(!open)}>日期与记录导航</JournalButton>
       </MobileHeader>
       {open && (
         <div className="fixed inset-0 z-40 bg-black/30 md:hidden" onClick={() => setOpen(false)}>
@@ -106,7 +106,7 @@ function JournalNavigation() {
 
 export default function JournalLayout() {
   useEffect(() => {
-    document.title = "日记 · Memos";
+    document.title = "记录 · Memos";
   }, []);
   return (
     <JournalSessionBoundary>
