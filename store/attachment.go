@@ -281,6 +281,10 @@ func (s *Store) deleteAttachmentStorageImpl(ctx context.Context, attachment *Att
 	if attachment == nil {
 		return nil
 	}
+	// Ordinary attachment cleanup must never remove a private journal object.
+	if AttachmentReferencesJournal(s.profile.Data, attachment) {
+		return errors.New("journal object is not memo attachment storage")
+	}
 	if shouldFailDeleteAttachmentStorage(ctx) {
 		return ErrDeleteAttachmentStorageFailpoint
 	}

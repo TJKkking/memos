@@ -763,6 +763,431 @@ paths:
                         application/json:
                             schema:
                                 $ref: '#/components/schemas/Status'
+    /api/journal/dates:
+        get:
+            tags:
+                - JournalService
+            operationId: JournalService_ListJournalDates
+            parameters:
+                - name: startDate
+                  in: query
+                  schema:
+                    type: string
+                - name: endDate
+                  in: query
+                  schema:
+                    type: string
+            responses:
+                "200":
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ListJournalDatesResponse'
+                default:
+                    description: Default error response
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Status'
+    /api/journal/entries:
+        get:
+            tags:
+                - JournalService
+            operationId: JournalService_ListJournalEntries
+            parameters:
+                - name: startDate
+                  in: query
+                  schema:
+                    type: string
+                - name: endDate
+                  in: query
+                  schema:
+                    type: string
+                - name: trashed
+                  in: query
+                  schema:
+                    type: boolean
+                - name: pageSize
+                  in: query
+                  schema:
+                    type: integer
+                    format: int32
+                - name: pageToken
+                  in: query
+                  schema:
+                    type: string
+            responses:
+                "200":
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ListJournalEntriesResponse'
+                default:
+                    description: Default error response
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Status'
+        post:
+            tags:
+                - JournalService
+            operationId: JournalService_CreateJournalEntry
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/CreateJournalEntryRequest'
+                required: true
+            responses:
+                "200":
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/JournalMutationResult'
+                default:
+                    description: Default error response
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Status'
+    /api/journal/entries/{uid}:
+        get:
+            tags:
+                - JournalService
+            operationId: JournalService_GetJournalEntry
+            parameters:
+                - name: uid
+                  in: path
+                  required: true
+                  schema:
+                    type: string
+            responses:
+                "200":
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/JournalEntry'
+                default:
+                    description: Default error response
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Status'
+        delete:
+            tags:
+                - JournalService
+            operationId: JournalService_PurgeJournalEntry
+            parameters:
+                - name: uid
+                  in: path
+                  required: true
+                  schema:
+                    type: string
+                - name: expectedOwner
+                  in: query
+                  schema:
+                    type: string
+                - name: requestId
+                  in: query
+                  schema:
+                    type: string
+                - name: expectedVersion
+                  in: query
+                  schema:
+                    type: string
+            responses:
+                "200":
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/JournalMutationResult'
+                default:
+                    description: Default error response
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Status'
+        patch:
+            tags:
+                - JournalService
+            operationId: JournalService_UpdateJournalEntry
+            parameters:
+                - name: uid
+                  in: path
+                  required: true
+                  schema:
+                    type: string
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/UpdateJournalEntryRequest'
+                required: true
+            responses:
+                "200":
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/JournalMutationResult'
+                default:
+                    description: Default error response
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Status'
+    /api/journal/entries/{uid}/revisions:
+        get:
+            tags:
+                - JournalService
+            operationId: JournalService_ListJournalRevisions
+            parameters:
+                - name: uid
+                  in: path
+                  required: true
+                  schema:
+                    type: string
+                - name: pageSize
+                  in: query
+                  schema:
+                    type: integer
+                    format: int32
+                - name: pageToken
+                  in: query
+                  schema:
+                    type: string
+            responses:
+                "200":
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ListJournalRevisionsResponse'
+                default:
+                    description: Default error response
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Status'
+    /api/journal/entries/{uid}/revisions/{revisionUid}:
+        get:
+            tags:
+                - JournalService
+            operationId: JournalService_GetJournalRevision
+            parameters:
+                - name: uid
+                  in: path
+                  required: true
+                  schema:
+                    type: string
+                - name: revisionUid
+                  in: path
+                  required: true
+                  schema:
+                    type: string
+            responses:
+                "200":
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/JournalRevision'
+                default:
+                    description: Default error response
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Status'
+    /api/journal/entries/{uid}:checkpoint:
+        post:
+            tags:
+                - JournalService
+            operationId: JournalService_CheckpointJournalEntry
+            parameters:
+                - name: uid
+                  in: path
+                  required: true
+                  schema:
+                    type: string
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/JournalActionRequest'
+                required: true
+            responses:
+                "200":
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/JournalMutationResult'
+                default:
+                    description: Default error response
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Status'
+    /api/journal/entries/{uid}:restore:
+        post:
+            tags:
+                - JournalService
+            operationId: JournalService_RestoreJournalEntry
+            parameters:
+                - name: uid
+                  in: path
+                  required: true
+                  schema:
+                    type: string
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/JournalActionRequest'
+                required: true
+            responses:
+                "200":
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/JournalMutationResult'
+                default:
+                    description: Default error response
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Status'
+    /api/journal/entries/{uid}:restoreRevision:
+        post:
+            tags:
+                - JournalService
+            operationId: JournalService_RestoreJournalRevision
+            parameters:
+                - name: uid
+                  in: path
+                  required: true
+                  schema:
+                    type: string
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/RestoreJournalRevisionRequest'
+                required: true
+            responses:
+                "200":
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/JournalMutationResult'
+                default:
+                    description: Default error response
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Status'
+    /api/journal/entries/{uid}:trash:
+        post:
+            tags:
+                - JournalService
+            operationId: JournalService_TrashJournalEntry
+            parameters:
+                - name: uid
+                  in: path
+                  required: true
+                  schema:
+                    type: string
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/JournalActionRequest'
+                required: true
+            responses:
+                "200":
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/JournalMutationResult'
+                default:
+                    description: Default error response
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Status'
+    /api/journal/settings:
+        get:
+            tags:
+                - JournalService
+            operationId: JournalService_GetJournalSettings
+            responses:
+                "200":
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/JournalSettings'
+                default:
+                    description: Default error response
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Status'
+        patch:
+            tags:
+                - JournalService
+            operationId: JournalService_UpdateJournalSettings
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/UpdateJournalSettingsRequest'
+                required: true
+            responses:
+                "200":
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/JournalSettings'
+                default:
+                    description: Default error response
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Status'
+    /api/journal:search:
+        post:
+            tags:
+                - JournalService
+            operationId: JournalService_SearchJournalEntries
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/SearchJournalEntriesRequest'
+                required: true
+            responses:
+                "200":
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ListJournalEntriesResponse'
+                default:
+                    description: Default error response
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Status'
     /api/memos:
         get:
             tags:
@@ -3629,6 +4054,25 @@ components:
                         type: string
                     description: The managed field paths the configuration does not write after creation, so the API accepts edits to them.
             description: ManagedResource is one resource the configuration manages.
+        CreateJournalEntryRequest:
+            type: object
+            properties:
+                uid:
+                    type: string
+                expectedOwner:
+                    type: string
+                requestId:
+                    type: string
+                entryDate:
+                    type: string
+                title:
+                    type: string
+                content:
+                    type: string
+                attachmentUids:
+                    type: array
+                    items:
+                        type: string
         CreateLinkedIdentityRequest:
             required:
                 - parent
@@ -4334,6 +4778,103 @@ components:
                     type: string
                     description: The database size in bytes. -1 if unavailable.
             description: DatabaseStats is the database size statistics.
+        JournalActionRequest:
+            type: object
+            properties:
+                uid:
+                    type: string
+                expectedOwner:
+                    type: string
+                requestId:
+                    type: string
+                expectedVersion:
+                    type: string
+        JournalDate:
+            type: object
+            properties:
+                date:
+                    type: string
+                count:
+                    type: integer
+                    format: int32
+        JournalEntry:
+            type: object
+            properties:
+                metadata:
+                    $ref: '#/components/schemas/JournalEntrySummary'
+                content:
+                    type: string
+                attachmentUids:
+                    type: array
+                    items:
+                        type: string
+        JournalEntrySummary:
+            type: object
+            properties:
+                uid:
+                    type: string
+                entryDate:
+                    type: string
+                title:
+                    type: string
+                version:
+                    type: string
+                createTime:
+                    type: string
+                    format: date-time
+                updateTime:
+                    type: string
+                    format: date-time
+                deleteTime:
+                    type: string
+                    format: date-time
+                imageCount:
+                    type: integer
+                    format: int32
+            description: JournalEntrySummary deliberately excludes body text and image locations.
+        JournalMutationResult:
+            type: object
+            properties:
+                uid:
+                    type: string
+                version:
+                    type: string
+                trashed:
+                    type: boolean
+                purged:
+                    type: boolean
+            description: Mutation acknowledgements preserve the committed version even on replay.
+        JournalRevision:
+            type: object
+            properties:
+                uid:
+                    type: string
+                entryUid:
+                    type: string
+                sourceVersion:
+                    type: string
+                entryDate:
+                    type: string
+                title:
+                    type: string
+                content:
+                    type: string
+                attachmentUids:
+                    type: array
+                    items:
+                        type: string
+                reason:
+                    type: string
+                createTime:
+                    type: string
+                    format: date-time
+        JournalSettings:
+            type: object
+            properties:
+                owner:
+                    type: string
+                timeZone:
+                    type: string
         LinkMetadata:
             type: object
             properties:
@@ -4411,6 +4952,32 @@ components:
                         $ref: '#/components/schemas/IdentityProvider'
                     description: The identity providers.
             description: Response message for IdentityProviderService.ListIdentityProviders.
+        ListJournalDatesResponse:
+            type: object
+            properties:
+                dates:
+                    type: array
+                    items:
+                        $ref: '#/components/schemas/JournalDate'
+        ListJournalEntriesResponse:
+            type: object
+            properties:
+                entries:
+                    type: array
+                    items:
+                        $ref: '#/components/schemas/JournalEntrySummary'
+                nextPageToken:
+                    type: string
+        ListJournalRevisionsResponse:
+            type: object
+            properties:
+                revisions:
+                    type: array
+                    items:
+                        $ref: '#/components/schemas/JournalRevision'
+                    description: Body and attachment fields are empty; fetch a revision to reveal its content.
+                nextPageToken:
+                    type: string
         ListLinkedIdentitiesResponse:
             type: object
             properties:
@@ -5147,6 +5714,29 @@ components:
                         $ref: '#/components/schemas/MemoView'
                     description: The memo views in their new order.
             description: Response message for UserService.ReorderMemoViews.
+        RestoreJournalRevisionRequest:
+            type: object
+            properties:
+                uid:
+                    type: string
+                expectedOwner:
+                    type: string
+                requestId:
+                    type: string
+                expectedVersion:
+                    type: string
+                revisionUid:
+                    type: string
+        SearchJournalEntriesRequest:
+            type: object
+            properties:
+                query:
+                    type: string
+                pageSize:
+                    type: integer
+                    format: int32
+                pageToken:
+                    type: string
         SetMemoAttachmentsRequest:
             required:
                 - name
@@ -5517,6 +6107,36 @@ components:
                     type: string
                     description: Optional. The MIME type of the audio. If empty, the service detects it from the content.
             description: TranscriptionAudio is the audio input for a transcription.
+        UpdateJournalEntryRequest:
+            type: object
+            properties:
+                uid:
+                    type: string
+                expectedOwner:
+                    type: string
+                requestId:
+                    type: string
+                expectedVersion:
+                    type: string
+                entryDate:
+                    type: string
+                title:
+                    type: string
+                content:
+                    type: string
+                attachmentUids:
+                    type: array
+                    items:
+                        type: string
+                checkpoint:
+                    type: boolean
+        UpdateJournalSettingsRequest:
+            type: object
+            properties:
+                expectedOwner:
+                    type: string
+                timeZone:
+                    type: string
         UploadAttachmentRequest:
             required:
                 - writeOffset
@@ -6101,6 +6721,8 @@ tags:
       description: IdentityProviderService manages the external identity providers users can sign in with.
     - name: InstanceService
       description: InstanceService exposes the instance profile, instance-wide settings and usage statistics.
+    - name: JournalService
+      description: JournalService is a private, browser-session-only diary API.
     - name: MemoService
       description: |-
         MemoService manages memos and their attachments, relations, comments,

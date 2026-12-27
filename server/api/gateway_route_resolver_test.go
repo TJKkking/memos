@@ -234,6 +234,7 @@ func TestOpenAPIPathsReachTheirGatewayMethods(t *testing.T) {
 		}
 	}))
 	ctx := context.Background()
+	require.NoError(t, apipb.RegisterJournalServiceHandlerServer(ctx, mux, apipb.UnimplementedJournalServiceServer{}))
 	require.NoError(t, apipb.RegisterInstanceServiceHandlerServer(ctx, mux, apipb.UnimplementedInstanceServiceServer{}))
 	require.NoError(t, apipb.RegisterAuthServiceHandlerServer(ctx, mux, apipb.UnimplementedAuthServiceServer{}))
 	require.NoError(t, apipb.RegisterUserServiceHandlerServer(ctx, mux, apipb.UnimplementedUserServiceServer{}))

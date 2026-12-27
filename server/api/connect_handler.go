@@ -35,6 +35,7 @@ func (s *ConnectServiceHandler) RegisterConnectHandlers(mux *http.ServeMux, opts
 		path    string
 		handler http.Handler
 	}{
+		wrap(apiconnect.NewJournalServiceHandler(s, opts...)),
 		wrap(apiconnect.NewInstanceServiceHandler(s, opts...)),
 		wrap(apiconnect.NewAuthServiceHandler(s, opts...)),
 		wrap(apiconnect.NewUserServiceHandler(s, opts...)),

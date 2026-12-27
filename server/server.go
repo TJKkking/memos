@@ -165,10 +165,11 @@ func (s *Server) Start() error {
 	return nil
 }
 
-// startBackgroundJobs runs one-off data jobs that must not delay serving.
+// startBackgroundJobs runs data jobs that must not delay serving.
 func (s *Server) startBackgroundJobs() {
 	ctx, cancel := context.WithCancel(context.Background())
 	s.backgroundCancel = cancel
+	s.backgroundJobs.Go(func() { s.apiService.RunJournalCleanup(ctx) })
 	runner := memopayload.NewRunner(s.Store, s.apiService.MarkdownService)
 	s.backgroundJobs.Go(func() {
 		if err := runner.Backfill(ctx); err != nil && ctx.Err() == nil {

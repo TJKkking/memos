@@ -788,3 +788,125 @@ func (s *ConnectServiceHandler) DeleteIdentityProvider(ctx context.Context, req 
 	}
 	return connect.NewResponse(resp), nil
 }
+
+// JournalService
+
+func (s *ConnectServiceHandler) GetJournalSettings(ctx context.Context, r *connect.Request[apipb.GetJournalSettingsRequest]) (*connect.Response[apipb.JournalSettings], error) {
+	res, err := s.APIService.GetJournalSettings(ctx, r.Msg)
+	if err != nil {
+		return nil, convertGRPCError(err)
+	}
+	return connect.NewResponse(res), nil
+}
+
+func (s *ConnectServiceHandler) UpdateJournalSettings(ctx context.Context, r *connect.Request[apipb.UpdateJournalSettingsRequest]) (*connect.Response[apipb.JournalSettings], error) {
+	res, err := s.APIService.UpdateJournalSettings(ctx, r.Msg)
+	if err != nil {
+		return nil, convertGRPCError(err)
+	}
+	return connect.NewResponse(res), nil
+}
+
+func (s *ConnectServiceHandler) ListJournalEntries(ctx context.Context, r *connect.Request[apipb.ListJournalEntriesRequest]) (*connect.Response[apipb.ListJournalEntriesResponse], error) {
+	res, err := s.APIService.ListJournalEntries(ctx, r.Msg)
+	if err != nil {
+		return nil, convertGRPCError(err)
+	}
+	return connect.NewResponse(res), nil
+}
+
+func (s *ConnectServiceHandler) SearchJournalEntries(ctx context.Context, r *connect.Request[apipb.SearchJournalEntriesRequest]) (*connect.Response[apipb.ListJournalEntriesResponse], error) {
+	res, err := s.APIService.SearchJournalEntries(ctx, r.Msg)
+	if err != nil {
+		return nil, convertGRPCError(err)
+	}
+	return connect.NewResponse(res), nil
+}
+
+func (s *ConnectServiceHandler) ListJournalDates(ctx context.Context, r *connect.Request[apipb.ListJournalDatesRequest]) (*connect.Response[apipb.ListJournalDatesResponse], error) {
+	res, err := s.APIService.ListJournalDates(ctx, r.Msg)
+	if err != nil {
+		return nil, convertGRPCError(err)
+	}
+	return connect.NewResponse(res), nil
+}
+
+func (s *ConnectServiceHandler) GetJournalEntry(ctx context.Context, r *connect.Request[apipb.GetJournalEntryRequest]) (*connect.Response[apipb.JournalEntry], error) {
+	res, err := s.APIService.GetJournalEntry(ctx, r.Msg)
+	if err != nil {
+		return nil, convertGRPCError(err)
+	}
+	return connect.NewResponse(res), nil
+}
+
+func (s *ConnectServiceHandler) CreateJournalEntry(ctx context.Context, r *connect.Request[apipb.CreateJournalEntryRequest]) (*connect.Response[apipb.JournalMutationResult], error) {
+	res, err := s.APIService.CreateJournalEntry(ctx, r.Msg)
+	if err != nil {
+		return nil, convertGRPCError(err)
+	}
+	return connect.NewResponse(res), nil
+}
+
+func (s *ConnectServiceHandler) UpdateJournalEntry(ctx context.Context, r *connect.Request[apipb.UpdateJournalEntryRequest]) (*connect.Response[apipb.JournalMutationResult], error) {
+	res, err := s.APIService.UpdateJournalEntry(ctx, r.Msg)
+	if err != nil {
+		return nil, convertGRPCError(err)
+	}
+	return connect.NewResponse(res), nil
+}
+
+func (s *ConnectServiceHandler) TrashJournalEntry(ctx context.Context, r *connect.Request[apipb.JournalActionRequest]) (*connect.Response[apipb.JournalMutationResult], error) {
+	res, err := s.APIService.TrashJournalEntry(ctx, r.Msg)
+	if err != nil {
+		return nil, convertGRPCError(err)
+	}
+	return connect.NewResponse(res), nil
+}
+
+func (s *ConnectServiceHandler) RestoreJournalEntry(ctx context.Context, r *connect.Request[apipb.JournalActionRequest]) (*connect.Response[apipb.JournalMutationResult], error) {
+	res, err := s.APIService.RestoreJournalEntry(ctx, r.Msg)
+	if err != nil {
+		return nil, convertGRPCError(err)
+	}
+	return connect.NewResponse(res), nil
+}
+
+func (s *ConnectServiceHandler) PurgeJournalEntry(ctx context.Context, r *connect.Request[apipb.JournalActionRequest]) (*connect.Response[apipb.JournalMutationResult], error) {
+	res, err := s.APIService.PurgeJournalEntry(ctx, r.Msg)
+	if err != nil {
+		return nil, convertGRPCError(err)
+	}
+	return connect.NewResponse(res), nil
+}
+
+func (s *ConnectServiceHandler) CheckpointJournalEntry(ctx context.Context, r *connect.Request[apipb.JournalActionRequest]) (*connect.Response[apipb.JournalMutationResult], error) {
+	res, err := s.APIService.CheckpointJournalEntry(ctx, r.Msg)
+	if err != nil {
+		return nil, convertGRPCError(err)
+	}
+	return connect.NewResponse(res), nil
+}
+
+func (s *ConnectServiceHandler) ListJournalRevisions(ctx context.Context, r *connect.Request[apipb.ListJournalRevisionsRequest]) (*connect.Response[apipb.ListJournalRevisionsResponse], error) {
+	res, err := s.APIService.ListJournalRevisions(ctx, r.Msg)
+	if err != nil {
+		return nil, convertGRPCError(err)
+	}
+	return connect.NewResponse(res), nil
+}
+
+func (s *ConnectServiceHandler) GetJournalRevision(ctx context.Context, r *connect.Request[apipb.GetJournalRevisionRequest]) (*connect.Response[apipb.JournalRevision], error) {
+	res, err := s.APIService.GetJournalRevision(ctx, r.Msg)
+	if err != nil {
+		return nil, convertGRPCError(err)
+	}
+	return connect.NewResponse(res), nil
+}
+
+func (s *ConnectServiceHandler) RestoreJournalRevision(ctx context.Context, r *connect.Request[apipb.RestoreJournalRevisionRequest]) (*connect.Response[apipb.JournalMutationResult], error) {
+	res, err := s.APIService.RestoreJournalRevision(ctx, r.Msg)
+	if err != nil {
+		return nil, convertGRPCError(err)
+	}
+	return connect.NewResponse(res), nil
+}

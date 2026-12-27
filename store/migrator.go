@@ -126,6 +126,9 @@ func (s *Store) Migrate(ctx context.Context) error {
 		}
 	}
 
+	if err := s.MigrateJournal(ctx); err != nil {
+		return errors.Wrap(err, "failed journal migration")
+	}
 	if err := s.initializeInstanceAccessSetting(ctx); err != nil {
 		return errors.Wrap(err, "failed to initialize instance access setting")
 	}

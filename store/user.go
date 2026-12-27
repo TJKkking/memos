@@ -235,6 +235,11 @@ func (s *Store) GetUser(ctx context.Context, find *FindUser) (*User, error) {
 // DeleteUser removes a user and returns cache invalidation state. Deleting an
 // already-missing user is idempotent and returns an empty result.
 func (s *Store) DeleteUser(ctx context.Context, delete *DeleteUser) (*DeleteUserResult, error) {
+	lock := s.journalLock(delete.ID)
+	lock.lifecycle.Lock()
+	defer lock.lifecycle.Unlock()
+	lock.mutation.Lock()
+	defer lock.mutation.Unlock()
 	result, err := s.driver.DeleteUser(ctx, delete)
 	if err != nil {
 		return nil, err

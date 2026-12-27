@@ -92,6 +92,10 @@ func saveAttachmentContent(
 		internalPath = replaceFilenameWithPathTemplate(internalPath, create.Filename)
 		internalPath = filepath.ToSlash(internalPath)
 
+		if store.AttachmentReferencesJournal(profile.Data, &store.Attachment{StorageType: storepb.AttachmentStorageType_LOCAL, Reference: internalPath}) {
+			return errors.New("reserved attachment path")
+		}
+
 		// Ensure the directory exists.
 		osPath := filepath.FromSlash(internalPath)
 		if !filepath.IsAbs(osPath) {
@@ -160,6 +164,9 @@ func saveAttachmentContent(
 			// component gets the attachment UID appended to keep keys unique.
 			ext := filepath.Ext(objectKey)
 			objectKey = strings.TrimSuffix(objectKey, ext) + "_" + create.UID + ext
+		}
+		if store.IsJournalObjectPath(objectKey) {
+			return errors.New("reserved attachment path")
 		}
 		key, err := driver.UploadObject(ctx, objectKey, create.Type, content)
 		if err != nil {
@@ -277,6 +284,9 @@ func (s *APIService) GetAttachmentBlob(ctx context.Context, attachment *store.At
 // Database-backed attachments are re-read with their blob when the caller
 // listed them without it.
 func (s *APIService) openAttachmentContent(ctx context.Context, attachment *store.Attachment) (io.ReadCloser, error) {
+	if store.AttachmentReferencesJournal(s.Profile.Data, attachment) {
+		return nil, errors.New("attachment not found")
+	}
 	switch attachment.StorageType {
 	case storepb.AttachmentStorageType_LOCAL:
 		attachmentPath := filepath.FromSlash(attachment.Reference)

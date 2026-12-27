@@ -166,7 +166,7 @@ func (s *FileServerService) serveAttachmentFile(w http.ResponseWriter, r *http.R
 	if err != nil {
 		return &httphandler.Error{Code: http.StatusInternalServerError, Message: "failed to get attachment", Cause: err}
 	}
-	if attachment == nil {
+	if attachment == nil || store.AttachmentReferencesJournal(s.Profile.Data, attachment) {
 		return &httphandler.Error{Code: http.StatusNotFound, Message: "attachment not found"}
 	}
 

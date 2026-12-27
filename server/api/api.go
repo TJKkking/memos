@@ -58,6 +58,7 @@ func requestBodyLimit(procedure string) int64 {
 }
 
 type APIService struct {
+	apipb.UnimplementedJournalServiceServer
 	apipb.UnimplementedInstanceServiceServer
 	apipb.UnimplementedAuthServiceServer
 	apipb.UnimplementedUserServiceServer
@@ -93,6 +94,7 @@ type APIService struct {
 	linkMetadataFetcher linkMetadataFetcher
 	attachmentUploads   attachmentUploads
 	attachmentReplaces  attachmentReplaceLocks
+	journalFiles        attachmentReplaceLocks
 	memoImports         memoImports
 }
 
@@ -193,6 +195,9 @@ func (s *APIService) NewHandler(ctx context.Context) (http.Handler, error) {
 		runtime.WithErrorHandler(gatewayErrorHandler),
 		runtime.WithIncomingHeaderMatcher(gatewayIncomingHeaderMatcher),
 	)
+	if err := apipb.RegisterJournalServiceHandlerServer(ctx, gwMux, s); err != nil {
+		return nil, err
+	}
 	if err := apipb.RegisterInstanceServiceHandlerServer(ctx, gwMux, s); err != nil {
 		return nil, err
 	}
@@ -236,6 +241,7 @@ func (s *APIService) NewHandler(ctx context.Context) (http.Handler, error) {
 
 	// Prefixes within a path segment (memos.api.*) are dispatched explicitly;
 	// ServeMux wildcards match complete segments only.
+	journalMux := s.journalHTTPHandler(authorizer)
 	sseMux := http.NewServeMux()
 	RegisterSSERoutes(sseMux, s.SSEHub, s.Store, s.Secret)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -244,6 +250,9 @@ func (s *APIService) NewHandler(ctx context.Context) (http.Handler, error) {
 			requestPath = r.URL.RawPath
 		}
 		switch {
+		case requestPath == "/api/journal:export", requestPath == "/api/journal/attachments",
+			strings.HasPrefix(requestPath, "/api/journal/attachments/"), strings.HasPrefix(requestPath, "/file/journal/"):
+			journalMux.ServeHTTP(w, r)
 		case requestPath == "/api/sse" && r.Method == http.MethodGet:
 			sseMux.ServeHTTP(w, r)
 		case strings.HasPrefix(requestPath, "/api/v1/"):
@@ -251,6 +260,10 @@ func (s *APIService) NewHandler(ctx context.Context) (http.Handler, error) {
 		case strings.HasPrefix(requestPath, "/memos.api.v1."):
 			removedAPIVersionHandler(true).ServeHTTP(w, r)
 		case strings.HasPrefix(requestPath, "/memos.api."):
+			if strings.HasPrefix(requestPath, "/memos.api.JournalService/") {
+				// Include rejected Connect requests, which have no response metadata.
+				setAPIResponseNoStoreHeaders(w.Header())
+			}
 			r.Body = http.MaxBytesReader(w, r.Body, requestBodyLimit(r.URL.Path))
 			connectMux.ServeHTTP(w, r)
 		case strings.HasPrefix(requestPath, "/api/") || strings.HasPrefix(requestPath, "/file/"):

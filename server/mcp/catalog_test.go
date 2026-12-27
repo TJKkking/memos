@@ -28,6 +28,7 @@ func TestCuratedOperationIDsStayMemoFocused(t *testing.T) {
 		require.NotContains(t, operationID, "AIService_")
 		require.NotContains(t, operationID, "IdentityProviderService_")
 		require.NotContains(t, operationID, "InstanceService_")
+		require.NotContains(t, operationID, "JournalService_")
 		require.NotContains(t, operationID, "PersonalAccessToken")
 		require.NotContains(t, operationID, "PAT")
 		require.NotContains(t, operationID, "Webhook")
