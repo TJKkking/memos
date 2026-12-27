@@ -419,8 +419,7 @@ const AppSidebar = ({ className }: { className?: string }) => {
           {currentUser && (
             <Link
               to={ROUTES.JOURNAL}
-              aria-current={journalActive ? "page" : undefined}
-              className={cn(SIDEBAR_ROW_CLASSES, sidebarRowStateClasses(journalActive ? "current" : "idle"), "mb-2")}
+              className={cn(SIDEBAR_ROW_CLASSES, sidebarRowStateClasses("idle"), "mb-2", journalActive && "font-medium text-mu-text")}
             >
               <SidebarRowIconSlot icon={BookHeartIcon} />
               记录

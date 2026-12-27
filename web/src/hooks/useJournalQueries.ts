@@ -14,7 +14,7 @@ export function useJournalSettings() {
   });
 }
 
-export function useJournalEntries(options: { date?: string; trashed?: boolean; search?: string }) {
+export function useJournalEntries(options: { date?: string; startDate?: string; endDate?: string; trashed?: boolean; search?: string }) {
   const api = useJournalAPI();
   return useInfiniteQuery({
     queryKey: ["journal", api.identity.owner, "entries", options],
@@ -22,11 +22,18 @@ export function useJournalEntries(options: { date?: string; trashed?: boolean; s
     queryFn: ({ pageParam }) =>
       options.search !== undefined
         ? api.search(options.search, pageParam)
-        : api.list({ startDate: options.date, endDate: options.date, trashed: options.trashed, pageToken: pageParam }),
+        : api.list({
+            startDate: options.date ?? options.startDate,
+            endDate: options.date ?? options.endDate,
+            trashed: options.trashed,
+            pageToken: pageParam,
+          }),
     getNextPageParam: (page) => page.nextPageToken || undefined,
     enabled: options.search === undefined || !!options.search.trim(),
     retry: false,
-    gcTime: 0,
+    // Keep paginated summaries for back navigation. The session boundary purges
+    // owner-scoped queries on exit or identity change. Bodies still expire on unmount.
+    gcTime: 5 * 60_000,
   });
 }
 

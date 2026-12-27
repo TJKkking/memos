@@ -34,6 +34,7 @@ const MemoViews = lazyWithReload(() => import("@/pages/MemoViews"));
 const SignIn = lazyWithReload(() => import("@/pages/SignIn"));
 const SignUp = lazyWithReload(() => import("@/pages/SignUp"));
 
+const JournalList = lazyWithReload(() => import("@/pages/Journal").then((m) => ({ default: m.JournalListPage })));
 const JournalDay = lazyWithReload(() => import("@/pages/Journal").then((m) => ({ default: m.JournalDayPage })));
 const JournalEntry = lazyWithReload(() => import("@/pages/Journal").then((m) => ({ default: m.JournalEntryPage })));
 const JournalSearch = lazyWithReload(() => import("@/pages/Journal").then((m) => ({ default: m.JournalSearchPage })));
@@ -116,7 +117,7 @@ export const routeConfig: RouteObject[] = [
                     path: Routes.JOURNAL,
                     element: <JournalLayout />,
                     children: [
-                      { index: true, element: <JournalDay /> },
+                      { index: true, element: <JournalList /> },
                       { path: "day/:date", element: <JournalDay /> },
                       { path: "entries/:uid", element: <JournalEntry /> },
                       { path: "search", element: <JournalSearch /> },

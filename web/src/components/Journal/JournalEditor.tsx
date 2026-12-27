@@ -1,5 +1,6 @@
 import type { Editor, Position } from "@usememos/editor";
 import { Button, Input } from "@usememos/ui";
+import { CheckIcon, EyeIcon, ImagePlusIcon, PencilIcon } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useBlocker, useNavigate } from "react-router-dom";
 import { useRefreshJournal } from "@/hooks/useJournalQueries";
@@ -170,7 +171,19 @@ export function JournalEditor({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="mu-label font-medium">{draft.exists ? "编辑记录" : "新记录"}</h2>
         <div className="flex gap-2">
-          <Button onClick={() => setPreview(!preview)}>{preview ? "继续编辑" : "预览"}</Button>
+          <Button icon={preview ? <PencilIcon /> : <EyeIcon />} onClick={() => setPreview(!preview)}>
+            {preview ? "继续编辑" : "预览"}
+          </Button>
+          {onRead && (
+            <Button
+              variant="primary"
+              icon={<CheckIcon />}
+              disabled={busy || !draft.exists || queue.dirty || state.status !== "saved"}
+              onClick={() => onRead(draft.uid)}
+            >
+              完成
+            </Button>
+          )}
         </div>
       </div>
       <div className="flex flex-wrap items-center gap-3">
@@ -211,7 +224,9 @@ export function JournalEditor({
           />
         )}
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-mu-line pt-3">
-          <Button onClick={() => input.current?.click()}>添加图片</Button>
+          <Button icon={<ImagePlusIcon />} onClick={() => input.current?.click()}>
+            添加图片
+          </Button>
           <input
             ref={input}
             type="file"
