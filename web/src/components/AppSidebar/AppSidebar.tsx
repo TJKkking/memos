@@ -2,6 +2,7 @@ import { Button, Drawer, Tooltip } from "@usememos/ui";
 import {
   ArchiveIcon,
   BellIcon,
+  BookHeartIcon,
   CalendarDaysIcon,
   FileAudioIcon,
   FileTextIcon,
@@ -18,6 +19,7 @@ import {
 } from "lucide-react";
 import { useRef } from "react";
 import { Link, useLocation } from "react-router-dom";
+import { JournalNavigation } from "@/components/Journal/JournalNavigation";
 import { MAP_MEMO_FILTER } from "@/components/MapView/useMapMemos";
 import { MemoDetailSidebar } from "@/components/MemoDetailSidebar";
 import MemoDisplaySettingMenu from "@/components/MemoDisplaySettingMenu";
@@ -258,6 +260,7 @@ const RouteSidebarContent = () => {
   if (kind === "views") return <ViewsSection manageActive />;
   if (kind === "calendar") return <CollectionSidebarContent context="home" showStatistics={false} />;
   if (kind === "map") return <CollectionSidebarContent context="home" showStatistics={false} scopeFilter={MAP_MEMO_FILTER} />;
+  if (kind === "journal") return <JournalNavigation />;
   if (kind === "attachments") return <AttachmentsSidebarContent />;
   if (kind === "inbox") return <InboxSidebarContent />;
   if (kind === "settings") return <SettingsSidebarContent />;
@@ -390,6 +393,9 @@ const GlobalNavigation = () => {
 
 const AppSidebar = ({ className }: { className?: string }) => {
   const { canOpen: canCompose, openEditor } = useGlobalMemoEditor();
+  const currentUser = useCurrentUser();
+  const location = useLocation();
+  const journalActive = getSidebarRouteKind(location.pathname) === "journal";
   return (
     <aside className={cn("mu-compact flex h-full w-full select-none flex-col bg-mu-canvas text-mu-text-secondary", className)}>
       <div data-sidebar-header className={cn("flex h-13 shrink-0 items-center justify-between gap-2", SIDEBAR_RAIL_CLASSES)}>
@@ -410,6 +416,16 @@ const AppSidebar = ({ className }: { className?: string }) => {
       >
         {/* The end padding lets the last row stop clear of the account row's soft edge. */}
         <div className="shrink-0 grow pb-5">
+          {currentUser && (
+            <Link
+              to={ROUTES.JOURNAL}
+              aria-current={journalActive ? "page" : undefined}
+              className={cn(SIDEBAR_ROW_CLASSES, sidebarRowStateClasses(journalActive ? "current" : "idle"), "mb-2")}
+            >
+              <SidebarRowIconSlot icon={BookHeartIcon} />
+              记录
+            </Link>
+          )}
           <RouteSidebarContent />
         </div>
         <SidebarAccount />

@@ -218,6 +218,7 @@ describe("App sidebar logo", () => {
         <AppSidebar />
       </MemoryRouter>,
     );
+    expect(screen.getByRole("link", { name: "记录" })).toHaveAttribute("href", "/journal");
     const search = "?filter=tagSearch%3Awork&creator=alice";
     expect(screen.getByRole("link", { name: "common.timeline" })).toHaveAttribute("href", `/spaces/product${search}`);
     expect(screen.getByRole("link", { name: "common.calendar" })).toHaveAttribute("href", `/spaces/product/calendar${search}`);
@@ -443,6 +444,7 @@ describe("App sidebar logo", () => {
     );
 
     expect(screen.getByRole("button", { name: "space.switch: common.memos" })).toHaveTextContent("Memos logo");
+    expect(screen.queryByRole("link", { name: "记录" })).not.toBeInTheDocument();
     const primaryNavigation = screen.getByRole("navigation", { name: "common.primary-navigation" });
     expect(primaryNavigation).toHaveClass("h-(--mu-row-height)", "items-center", "gap-1", "px-3");
     expect(primaryNavigation).not.toHaveClass("flex-col");

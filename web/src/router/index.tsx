@@ -1,9 +1,11 @@
 import { createBrowserRouter, Navigate, type RouteObject, useLocation } from "react-router-dom";
 import App from "@/App";
 import { ChunkLoadErrorFallback } from "@/components/ErrorBoundary";
+import { JournalSessionBoundary } from "@/components/Journal/session";
 import { preloadMemoEditing } from "@/components/MemoEditor";
 import { useAuth } from "@/contexts/AuthContext";
 import useCurrentUser from "@/hooks/useCurrentUser";
+import JournalLayout from "@/layouts/JournalLayout";
 import MainLayout from "@/layouts/MainLayout";
 import RootLayout from "@/layouts/RootLayout";
 import { lazyWithReload } from "@/utils/lazy";
@@ -31,6 +33,13 @@ const Setting = lazyWithReload(() => import("@/pages/Setting"));
 const MemoViews = lazyWithReload(() => import("@/pages/MemoViews"));
 const SignIn = lazyWithReload(() => import("@/pages/SignIn"));
 const SignUp = lazyWithReload(() => import("@/pages/SignUp"));
+
+const JournalDay = lazyWithReload(() => import("@/pages/Journal").then((m) => ({ default: m.JournalDayPage })));
+const JournalEntry = lazyWithReload(() => import("@/pages/Journal").then((m) => ({ default: m.JournalEntryPage })));
+const JournalSearch = lazyWithReload(() => import("@/pages/Journal").then((m) => ({ default: m.JournalSearchPage })));
+const JournalTrash = lazyWithReload(() => import("@/pages/Journal").then((m) => ({ default: m.JournalTrashPage })));
+const JournalDrafts = lazyWithReload(() => import("@/pages/Journal").then((m) => ({ default: m.JournalDraftsPage })));
+const JournalExport = lazyWithReload(() => import("@/pages/Journal").then((m) => ({ default: m.JournalExportPage })));
 
 const HomeRoute = () => {
   const { isIdentityInitialized } = useAuth();
@@ -90,6 +99,40 @@ export const routeConfig: RouteObject[] = [
       },
       // Backward compatibility: the old `/home` URL now lives at `/`.
       { path: "home", element: <Navigate to={Routes.HOME} replace /> },
+      {
+        element: <RequireAuthRoute />,
+        children: [
+          {
+            element: <RequireFullInitializationRoute />,
+            children: [
+              {
+                element: (
+                  <JournalSessionBoundary>
+                    <RootLayout />
+                  </JournalSessionBoundary>
+                ),
+                children: [
+                  {
+                    path: Routes.JOURNAL,
+                    element: <JournalLayout />,
+                    children: [
+                      { index: true, element: <JournalDay /> },
+                      { path: "day/:date", element: <JournalDay /> },
+                      { path: "entries/:uid", element: <JournalEntry /> },
+                      { path: "search", element: <JournalSearch /> },
+                      { path: "trash", element: <JournalTrash /> },
+                      { path: "drafts", element: <JournalDrafts /> },
+                      { path: "drafts/:uid", element: <JournalDrafts /> },
+                      { path: "export", element: <JournalExport /> },
+                      { path: "*", element: <NotFound /> },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
       {
         element: <RootLayout />,
         children: [

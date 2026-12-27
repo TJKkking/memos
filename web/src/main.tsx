@@ -8,6 +8,7 @@ import "./i18n";
 import "./index.css";
 import { Toast, Tooltip } from "@usememos/ui";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { JournalSyncHost } from "@/components/Journal/JournalSyncHost";
 import { refreshAccessToken } from "@/connect";
 import { AuthProvider, useAuth } from "@/contexts/AuthContext";
 import { InstanceProvider, useInstance } from "@/contexts/InstanceContext";
@@ -83,6 +84,7 @@ function Main() {
             <Tooltip.Provider>
               <AppInitializer>
                 <Toast.Provider toastManager={toast}>
+                  <JournalSyncHost />
                   <RouterProvider router={router} />
                   <ToastViewport />
                 </Toast.Provider>

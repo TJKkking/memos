@@ -14,6 +14,7 @@ import { type ReactNode, useState } from "react";
 import { Link, matchPath, useLocation } from "react-router-dom";
 import { ScopePanelRowIcon } from "@/components/AppSidebar/SidebarRow";
 import { SCOPE_PANEL_ICON_CLASSES, SCOPE_PANEL_ROW_CLASSES, SCOPE_PANEL_STACK_CLASSES } from "@/components/AppSidebar/sidebar-layout";
+import { requestJournalLeave } from "@/components/Journal/leave-guard";
 import { useAppSidebar } from "@/contexts/AppSidebarContext";
 import { useAuth } from "@/contexts/AuthContext";
 import useCurrentUser from "@/hooks/useCurrentUser";
@@ -169,6 +170,7 @@ const UserMenu = ({ onClose }: { onClose: () => void }) => {
   };
 
   const handleSignOut = async () => {
+    if (!(await requestJournalLeave())) return;
     await logout();
     try {
       const keysToPreserve = ["memos-theme", "memos-locale", "memos-view-setting", "tag-view-as-tree"];
