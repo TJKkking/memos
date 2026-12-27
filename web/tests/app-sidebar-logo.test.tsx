@@ -17,6 +17,12 @@ const sidebarState = vi.hoisted(() => ({
   setMobileOpen: vi.fn(),
   setQuickFindOpen: vi.fn(),
 }));
+const createJournal = vi.hoisted(() => vi.fn());
+vi.mock("@/components/Journal/JournalCompose", () => ({ useJournalCompose: () => ({ create: createJournal, disabled: false }) }));
+vi.mock("@/components/Journal/JournalNavigation", () => ({
+  JournalNavigation: () => <div>{useLocation().pathname}</div>,
+}));
+
 const globalEditorState = vi.hoisted(() => ({
   canOpen: true,
   openEditor: vi.fn(),
@@ -71,6 +77,7 @@ vi.mock("@/contexts/AppSidebarContext", () => ({
     setMemoDetail: vi.fn(),
     mobileOpen: sidebarState.mobileOpen,
     setMobileOpen: sidebarState.setMobileOpen,
+    closeMobileThen: (action: () => void) => action(),
     quickFindOpen: false,
     setQuickFindOpen: sidebarState.setQuickFindOpen,
   }),
@@ -202,6 +209,7 @@ describe("App sidebar logo", () => {
     sidebarState.mobileOpen = false;
     sidebarState.setMobileOpen.mockClear();
     sidebarState.setQuickFindOpen.mockClear();
+    createJournal.mockClear();
     globalEditorState.canOpen = true;
     globalEditorState.openEditor.mockClear();
     spaceState.spaces = [];
@@ -224,6 +232,35 @@ describe("App sidebar logo", () => {
     expect(screen.getByRole("link", { name: "common.calendar" })).toHaveAttribute("href", `/spaces/product/calendar${search}`);
     expect(screen.getByRole("link", { name: "common.attachments" })).toHaveAttribute("href", `/spaces/product/attachments${search}`);
   });
+
+  it.each(["/journal", "/journal/entries/abc", "/journal/day/2026-12-11", "/journal/drafts/new", "/journal/trash"])(
+    "keeps primary navigation, compose and search scoped to the journal on %s",
+    (path) => {
+      render(
+        <MemoryRouter initialEntries={[path]}>
+          <AppSidebar />
+        </MemoryRouter>,
+      );
+      const nav = within(screen.getByRole("navigation", { name: "common.primary-navigation" }));
+      expect(nav.getAllByRole("link").map((link) => link.getAttribute("aria-label"))).toEqual([
+        "common.timeline",
+        "记录",
+        "common.calendar",
+        "common.map",
+        "common.attachments",
+      ]);
+      expectActiveNavPill(nav.getByRole("link", { name: "记录" }), "记录");
+      expectCollapsedNavPill(nav.getByRole("link", { name: "common.timeline" }), "common.timeline");
+      expect(screen.getAllByRole("link", { name: "记录" })).toHaveLength(1);
+      expect(screen.queryByRole("button", { name: "editor.new-memo" })).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "新建记录" }));
+      expect(createJournal).toHaveBeenCalledOnce();
+      expect(globalEditorState.openEditor).not.toHaveBeenCalled();
+      fireEvent.click(nav.getByRole("button", { name: "搜索记录" }));
+      expect(screen.getByText("/journal/search")).toBeInTheDocument();
+      expect(sidebarState.setQuickFindOpen).not.toHaveBeenCalled();
+    },
+  );
 
   it("shows the context switcher and opens the global memo editor", () => {
     render(

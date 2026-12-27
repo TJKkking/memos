@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { Button, buttonClasses, Checkbox, Input, Spinner } from "@usememos/ui";
 import {
   ArrowLeftIcon,
@@ -11,10 +11,11 @@ import {
   SearchIcon,
   Trash2Icon,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useOutletContext, useParams, useSearchParams } from "react-router-dom";
 import { journalMonthLabel, journalMonthRange, shiftJournalMonth } from "@/components/Journal/calendar";
 import { downloadBlob, exportJournalDraft, journalDrafts } from "@/components/Journal/drafts";
+import { useJournalCompose } from "@/components/Journal/JournalCompose";
 import { JournalEditor } from "@/components/Journal/JournalEditor";
 import { JournalEmpty, JournalList, originLabels } from "@/components/Journal/JournalList";
 import { JournalMarkdown } from "@/components/Journal/JournalMarkdown";
@@ -89,7 +90,7 @@ function JournalBrowser({ date, range }: { date?: string; range?: ReturnType<typ
   const month = range?.startDate.slice(0, 7);
   const selected = date || today;
   const list = useJournalEntries(date ? { date } : (range ?? {}));
-  const queries = useQueryClient();
+  const { create, disabled } = useJournalCompose();
   const draftKey = ["journal", api.identity.owner, "drafts"];
   const local = useQuery({
     queryKey: draftKey,
@@ -99,8 +100,6 @@ function JournalBrowser({ date, range }: { date?: string; range?: ReturnType<typ
     retry: false,
   });
   const navigate = useNavigate();
-  const [createError, setCreateError] = useState<unknown>();
-  const [creating, setCreating] = useState(false);
   const pendingByUID = new Map<string, JournalDraft>();
   for (const item of local.data ?? []) {
     if (item.fields.entryDate === date && !pendingByUID.has(item.uid)) pendingByUID.set(item.uid, item);
@@ -114,22 +113,6 @@ function JournalBrowser({ date, range }: { date?: string; range?: ReturnType<typ
     imageCount: item.images.length,
     updateTime: new Date(item.modifiedAt).toISOString(),
   }));
-  const create = async () => {
-    setCreating(true);
-    setCreateError(undefined);
-    try {
-      const draft = newJournalDraft(api.identity.owner, selected);
-      await journalDrafts.put(draft);
-      // Prime the drafts page before navigating so it never requests an unsaved entry.
-      await queries.cancelQueries({ queryKey: draftKey });
-      api.identity.assert();
-      queries.setQueryData<JournalDraft[]>(draftKey, (previous) => [draft, ...(previous ?? []).filter((item) => item.key !== draft.key)]);
-      navigate(`/journal/drafts/${draft.draftId}`, { state: { entryUid: draft.uid } });
-    } catch (error) {
-      setCreateError(error);
-      setCreating(false);
-    }
-  };
   const count = entries.length;
   const heading = date ? (date === today ? "今天" : date) : month ? journalMonthLabel(month) : "全部记录";
   return (
@@ -156,7 +139,7 @@ function JournalBrowser({ date, range }: { date?: string; range?: ReturnType<typ
           <Button
             variant="primary"
             title={date ? undefined : "新建今天的记录"}
-            disabled={creating || (!date && !settings.data)}
+            disabled={disabled}
             onClick={() => void create()}
             icon={<PlusIcon />}
           >
@@ -196,7 +179,7 @@ function JournalBrowser({ date, range }: { date?: string; range?: ReturnType<typ
           </div>
         </div>
       )}
-      <JournalErrorNotice error={createError || settings.error || local.error} />
+      <JournalErrorNotice error={settings.error || local.error} />
       {!date && !!local.data?.length && (
         <Link
           to="/journal/drafts"
@@ -485,6 +468,11 @@ function JournalHistory({
 }
 
 export function JournalSearchPage() {
+  const field = useRef<HTMLInputElement>(null);
+  const { key } = useLocation();
+  useEffect(() => {
+    field.current?.focus();
+  }, [key]);
   const [query, setQuery] = useOutletContext<[string, (value: string) => void]>();
   const [input, setInput] = useState(query);
   const result = useJournalEntries({ search: query });
@@ -501,6 +489,7 @@ export function JournalSearchPage() {
         className="flex gap-2"
       >
         <Input
+          ref={field}
           aria-label="记录搜索关键词"
           autoComplete="off"
           value={input}

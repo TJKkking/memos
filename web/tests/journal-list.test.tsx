@@ -3,6 +3,8 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, expect, it, vi } from "vitest";
 import { journalDrafts } from "@/components/Journal/drafts";
+import { JournalComposeProvider } from "@/components/Journal/JournalCompose";
+import { registerJournalLeaveGuard } from "@/components/Journal/leave-guard";
 import JournalLayout from "@/layouts/JournalLayout";
 import { JournalDayPage, JournalEntryPage, JournalListPage, JournalSearchPage } from "@/pages/Journal";
 
@@ -29,14 +31,16 @@ function open(path = "/journal") {
   render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[path]}>
-        <Routes>
-          <Route path="/journal" element={<JournalLayout />}>
-            <Route index element={<JournalListPage />} />
-            <Route path="entries/:uid" element={<JournalEntryPage />} />
-            <Route path="day/:date" element={<JournalDayPage />} />
-            <Route path="search" element={<JournalSearchPage />} />
-          </Route>
-        </Routes>
+        <JournalComposeProvider>
+          <Routes>
+            <Route path="/journal" element={<JournalLayout />}>
+              <Route index element={<JournalListPage />} />
+              <Route path="entries/:uid" element={<JournalEntryPage />} />
+              <Route path="day/:date" element={<JournalDayPage />} />
+              <Route path="search" element={<JournalSearchPage />} />
+            </Route>
+          </Routes>
+        </JournalComposeProvider>
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -92,6 +96,7 @@ it("keeps the selected month on return and separates same-day navigation from op
 it("keeps search terms available after reading without putting them in the URL", async () => {
   api.search.mockResolvedValue({ entries: [first] });
   open("/journal/search");
+  expect(screen.getByLabelText("记录搜索关键词")).toHaveFocus();
   fireEvent.change(screen.getByLabelText("记录搜索关键词"), { target: { value: "湖边" } });
   fireEvent.click(screen.getByRole("button", { name: "搜索" }));
   const link = await screen.findByRole("link", { name: /湖边/ });
@@ -109,4 +114,35 @@ it("offers a retry instead of treating a failed month request as empty", async (
   expect(screen.queryByText("这个月还没有记录。")).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "重试" }));
   expect(await screen.findByText("湖边")).toBeInTheDocument();
+});
+
+it("does not leave a blank draft if the current editor cancels navigation", async () => {
+  api.list.mockResolvedValue({ entries: [] });
+  const save = vi.spyOn(journalDrafts, "put").mockResolvedValue();
+  const guard = vi.fn(async () => false);
+  const unregister = registerJournalLeaveGuard(guard);
+  try {
+    open();
+    const create = screen.getByRole("button", { name: "新建记录" });
+    await waitFor(() => expect(create).toBeEnabled());
+    fireEvent.click(create);
+    await waitFor(() => expect(guard).toHaveBeenCalledOnce());
+    await waitFor(() => expect(create).toBeEnabled());
+    expect(save).not.toHaveBeenCalled();
+  } finally {
+    unregister();
+  }
+});
+
+it("allows retry after local draft storage fails and keeps the selected day", async () => {
+  api.list.mockResolvedValue({ entries: [] });
+  const save = vi.spyOn(journalDrafts, "put").mockRejectedValueOnce(new Error("无法存储")).mockRejectedValueOnce(new Error("请检查空间"));
+  open("/journal/day/2026-02-08");
+  const create = screen.getByRole("button", { name: "新建记录" });
+  fireEvent.click(create);
+  expect(await screen.findByRole("alert")).toHaveTextContent("无法存储");
+  expect(create).toBeEnabled();
+  fireEvent.click(create);
+  expect(await screen.findByText("请检查空间")).toBeInTheDocument();
+  expect(save.mock.calls[1][0].fields.entryDate).toBe("2026-02-08");
 });

@@ -18,7 +18,8 @@ import {
   Trash2Icon,
 } from "lucide-react";
 import { useRef } from "react";
-import { Link, useLocation } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import { useJournalCompose } from "@/components/Journal/JournalCompose";
 import { JournalNavigation } from "@/components/Journal/JournalNavigation";
 import { MAP_MEMO_FILTER } from "@/components/MapView/useMapMemos";
 import { MemoDetailSidebar } from "@/components/MemoDetailSidebar";
@@ -51,18 +52,30 @@ import { SIDEBAR_NAV_LEADING_SLOT_CLASSES, SIDEBAR_RAIL_CLASSES, sidebarSurfaceV
 import TagsSection from "./TagsSection";
 import ViewsSection from "./ViewsSection";
 
-const NewMemoAction = ({ onClick }: { onClick: () => void }) => {
-  const t = useTranslate();
-  const label = t("editor.new-memo");
-
+const ComposeAction = ({ label, onClick, disabled, memo }: { label: string; onClick: () => void; disabled?: boolean; memo?: boolean }) => {
   return (
     <Tooltip.Root>
       <Tooltip.Trigger
-        render={<Button variant="neutral" onClick={onClick} aria-label={label} data-new-memo-trigger icon={<SquarePenIcon />} />}
+        render={
+          <Button
+            variant="neutral"
+            onClick={onClick}
+            aria-label={label}
+            disabled={disabled}
+            data-new-memo-trigger={memo || undefined}
+            icon={<SquarePenIcon />}
+          />
+        }
       />
       <Tooltip.Popup side="bottom">{label}</Tooltip.Popup>
     </Tooltip.Root>
   );
+};
+
+const NewJournalAction = () => {
+  const { create, disabled } = useJournalCompose();
+  const { closeMobileThen } = useAppSidebar();
+  return <ComposeAction label="新建记录" disabled={disabled} onClick={() => closeMobileThen(create)} />;
 };
 
 /** The calendar is its own month view, so its sidebar narrows by view and tag but skips the heatmap. */
@@ -269,8 +282,9 @@ const RouteSidebarContent = () => {
   return null;
 };
 
-/** Collection views beside Timeline. Attachments is a library of the user's own files, so guests get the reading views only. */
+/** Journal is private and independent of the current Space, creator and memo filters. */
 const NAV_DESTINATIONS = [
+  { kind: "journal", pathname: ROUTES.JOURNAL, icon: BookHeartIcon, signedInOnly: true },
   { kind: "calendar", labelKey: "common.calendar", pathname: ROUTES.CALENDAR, icon: CalendarDaysIcon, signedInOnly: false },
   { kind: "map", labelKey: "common.map", pathname: ROUTES.MAP, icon: MapIcon, signedInOnly: false },
   { kind: "attachments", labelKey: "common.attachments", pathname: ROUTES.ATTACHMENTS, icon: PaperclipIcon, signedInOnly: true },
@@ -293,7 +307,7 @@ interface NavPillProps {
  * same box as the header's compose control. Expanding the label only opens the text track,
  * so the artwork and surface never jump.
  *
- * Actions are separated by 4px; icons and labels by 6px. Below a 240px row the current
+ * The signed-in timeline tightens the gaps to fit its extra menu control. Below a 240px row the current
  * page stays a filled square with its tooltip, leaving room for the other actions: the
  * label opens whole or not at all, never as a three-letter truncation.
  * Timeline's trailing arrow shares its surface, with a separate click target.
@@ -347,10 +361,12 @@ const GlobalNavigation = () => {
   const timelineRef = useRef<HTMLDivElement>(null);
   const location = useLocation();
   const currentUser = useCurrentUser();
-  const { setQuickFindOpen } = useAppSidebar();
+  const { setQuickFindOpen, closeMobileThen } = useAppSidebar();
+  const navigate = useNavigate();
   const routeKind = getSidebarRouteKind(location.pathname);
   const timelineActive = routeKind === "home" || routeKind === "explore";
   const destinations = NAV_DESTINATIONS.filter((destination) => currentUser || !destination.signedInOnly);
+  const journalActive = routeKind === "journal";
   // The current page shows its label; anywhere else, Timeline does.
   const expandedKind = destinations.find((destination) => destination.kind === routeKind)?.kind ?? "timeline";
   const navigationPath = (pathname: string) => collectionNavigationPath(pathname, location, currentUser?.username);
@@ -358,7 +374,11 @@ const GlobalNavigation = () => {
   return (
     <Tooltip.Provider>
       <nav
-        className={cn("@container mu-s-md flex h-(--mu-row-height) items-center gap-1", SIDEBAR_RAIL_CLASSES)}
+        className={cn(
+          "@container mu-s-md flex h-(--mu-row-height) items-center",
+          currentUser && timelineActive ? "gap-px" : "gap-1",
+          SIDEBAR_RAIL_CLASSES,
+        )}
         aria-label={t("common.primary-navigation")}
       >
         <div
@@ -378,14 +398,19 @@ const GlobalNavigation = () => {
         {destinations.map((destination) => (
           <NavPill
             key={destination.kind}
-            to={navigationPath(destination.pathname)}
-            label={t(destination.labelKey)}
+            to={destination.kind === "journal" ? destination.pathname : navigationPath(destination.pathname)}
+            label={destination.kind === "journal" ? "记录" : t(destination.labelKey)}
             icon={destination.icon}
             active={destination.kind === routeKind}
             expanded={destination.kind === expandedKind}
           />
         ))}
-        <NavPill label={t("common.search")} icon={SearchIcon} onClick={() => setQuickFindOpen(true)} className="ms-auto" />
+        <NavPill
+          label={journalActive ? "搜索记录" : t("common.search")}
+          icon={SearchIcon}
+          onClick={journalActive ? () => closeMobileThen(() => navigate("/journal/search")) : () => setQuickFindOpen(true)}
+          className="ms-auto"
+        />
       </nav>
     </Tooltip.Provider>
   );
@@ -393,14 +418,14 @@ const GlobalNavigation = () => {
 
 const AppSidebar = ({ className }: { className?: string }) => {
   const { canOpen: canCompose, openEditor } = useGlobalMemoEditor();
-  const currentUser = useCurrentUser();
+  const t = useTranslate();
   const location = useLocation();
   const journalActive = getSidebarRouteKind(location.pathname) === "journal";
   return (
     <aside className={cn("mu-compact flex h-full w-full select-none flex-col bg-mu-canvas text-mu-text-secondary", className)}>
       <div data-sidebar-header className={cn("flex h-13 shrink-0 items-center justify-between gap-2", SIDEBAR_RAIL_CLASSES)}>
         <SpaceSwitcher className="min-w-0" size="header" />
-        {canCompose && <NewMemoAction onClick={openEditor} />}
+        {journalActive ? <NewJournalAction /> : canCompose && <ComposeAction memo label={t("editor.new-memo")} onClick={openEditor} />}
       </div>
       <GlobalNavigation />
       <div className="mx-3 mt-2 border-t border-mu-line/70" />
@@ -416,15 +441,6 @@ const AppSidebar = ({ className }: { className?: string }) => {
       >
         {/* The end padding lets the last row stop clear of the account row's soft edge. */}
         <div className="shrink-0 grow pb-5">
-          {currentUser && (
-            <Link
-              to={ROUTES.JOURNAL}
-              className={cn(SIDEBAR_ROW_CLASSES, sidebarRowStateClasses("idle"), "mb-2", journalActive && "font-medium text-mu-text")}
-            >
-              <SidebarRowIconSlot icon={BookHeartIcon} />
-              记录
-            </Link>
-          )}
           <RouteSidebarContent />
         </div>
         <SidebarAccount />

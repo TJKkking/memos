@@ -1,6 +1,7 @@
 import { createBrowserRouter, Navigate, type RouteObject, useLocation } from "react-router-dom";
 import App from "@/App";
 import { ChunkLoadErrorFallback } from "@/components/ErrorBoundary";
+import { JournalComposeProvider } from "@/components/Journal/JournalCompose";
 import { JournalSessionBoundary } from "@/components/Journal/session";
 import { preloadMemoEditing } from "@/components/MemoEditor";
 import { useAuth } from "@/contexts/AuthContext";
@@ -109,7 +110,9 @@ export const routeConfig: RouteObject[] = [
               {
                 element: (
                   <JournalSessionBoundary>
-                    <RootLayout />
+                    <JournalComposeProvider>
+                      <RootLayout />
+                    </JournalComposeProvider>
                   </JournalSessionBoundary>
                 ),
                 children: [
