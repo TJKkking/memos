@@ -1,18 +1,20 @@
 import { useCallback } from "react";
-import { useInstance } from "@/contexts/InstanceContext";
+import { useDevicePreferences } from "@/hooks/useDevicePreferences";
+import type { PreviewMediaItem } from "@/utils/media-item";
 
 interface UseMemoHandlersOptions {
   readonly: boolean;
   openEditor: () => void;
-  openPreview: (urls: string | string[], index?: number) => void;
+  openPreview: (items: string | string[] | PreviewMediaItem[], index?: number) => void;
 }
 
 export const useMemoHandlers = (options: UseMemoHandlersOptions) => {
   const { readonly, openEditor, openPreview } = options;
-  const { memoRelatedSetting } = useInstance();
+  const { doubleClickEdit } = useDevicePreferences();
 
   const handleMemoContentClick = useCallback(
     (e: React.MouseEvent) => {
+      if (e.button !== 0 || e.ctrlKey) return;
       const targetEl = e.target as HTMLElement;
       if (targetEl.tagName === "IMG") {
         const linkElement = targetEl.closest("a");
@@ -27,12 +29,12 @@ export const useMemoHandlers = (options: UseMemoHandlersOptions) => {
   const handleMemoContentDoubleClick = useCallback(
     (e: React.MouseEvent) => {
       if (readonly) return;
-      if (memoRelatedSetting.enableDoubleClickEdit) {
+      if (doubleClickEdit) {
         e.preventDefault();
         openEditor();
       }
     },
-    [readonly, openEditor, memoRelatedSetting.enableDoubleClickEdit],
+    [readonly, openEditor, doubleClickEdit],
   );
 
   return { handleMemoContentClick, handleMemoContentDoubleClick };

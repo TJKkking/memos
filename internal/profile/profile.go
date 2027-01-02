@@ -3,6 +3,7 @@ package profile
 import (
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -25,13 +26,19 @@ type Profile struct {
 	Data string
 	// DSN points to where memos stores its own data
 	DSN string
-	// Driver is the database driver
-	// sqlite, mysql
+	// Driver is the database driver: sqlite, mysql, or postgres.
 	Driver string
 	// Version is the current version of server
 	Version string
-	// InstanceURL is the url of your memos instance.
+	// Commit is the current build commit of server
+	Commit string
+	// InstanceURL is the canonical external URL of the Memos instance.
 	InstanceURL string
+	// RateLimit enables the request rate limiter. Off restores unbounded behavior.
+	RateLimit bool
+	// TrustedProxies lists the proxies whose forwarding headers identify the
+	// client: CIDRs, addresses, or the keywords "private" and "none".
+	TrustedProxies []string
 }
 
 func checkDataDir(dataDir string) (string, error) {
@@ -46,8 +53,16 @@ func checkDataDir(dataDir string) (string, error) {
 		dataDir = absDir
 	}
 
-	// Trim trailing \ or / in case user supplies
-	dataDir = strings.TrimRight(dataDir, "\\/")
+	// Trim trailing \ or / in case user supplies, while keeping root intact.
+	volume := filepath.VolumeName(dataDir)
+	rest := strings.TrimRight(dataDir[len(volume):], "\\/")
+	if rest == "" {
+		if len(dataDir) > len(volume) {
+			dataDir = dataDir[:len(volume)+1]
+		}
+	} else {
+		dataDir = volume + rest
+	}
 	if _, err := os.Stat(dataDir); err != nil {
 		return "", errors.Wrapf(err, "unable to access data folder %s", dataDir)
 	}
@@ -55,6 +70,16 @@ func checkDataDir(dataDir string) (string, error) {
 }
 
 func (p *Profile) Validate() error {
+	if p.Demo && p.Driver != "sqlite" {
+		return errors.Errorf("demo mode requires the sqlite database driver, got %q", p.Driver)
+	}
+
+	instanceURL, err := normalizeInstanceURL(p.InstanceURL)
+	if err != nil {
+		return err
+	}
+	p.InstanceURL = instanceURL
+
 	// Set default data directory if not specified
 	if p.Data == "" {
 		if runtime.GOOS == "windows" {
@@ -89,7 +114,7 @@ func (p *Profile) Validate() error {
 
 	dataDir, err := checkDataDir(p.Data)
 	if err != nil {
-		slog.Error("failed to check dsn", slog.String("data", dataDir), slog.String("error", err.Error()))
+		slog.Error("failed to check data directory", slog.String("data", p.Data), slog.String("error", err.Error()))
 		return err
 	}
 
@@ -104,4 +129,32 @@ func (p *Profile) Validate() error {
 	}
 
 	return nil
+}
+
+func normalizeInstanceURL(rawURL string) (string, error) {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return "", nil
+	}
+
+	instanceURL, err := url.Parse(rawURL)
+	if err != nil {
+		return "", errors.Wrap(err, "failed to parse instance URL")
+	}
+	if instanceURL.Scheme != "http" && instanceURL.Scheme != "https" {
+		return "", errors.Errorf("instance URL must use http or https, got %q", instanceURL.Scheme)
+	}
+	if instanceURL.Host == "" {
+		return "", errors.New("instance URL must include a host")
+	}
+	if instanceURL.User != nil {
+		return "", errors.New("instance URL must not include user credentials")
+	}
+	if instanceURL.RawQuery != "" || instanceURL.Fragment != "" {
+		return "", errors.New("instance URL must not include a query or fragment")
+	}
+
+	instanceURL.Path = strings.TrimRight(instanceURL.Path, "/")
+	instanceURL.RawPath = strings.TrimRight(instanceURL.RawPath, "/")
+	return instanceURL.String(), nil
 }

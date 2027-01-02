@@ -1,30 +1,38 @@
 import { timestampDate } from "@bufbuild/protobuf/wkt";
+import { Spinner } from "@usememos/ui";
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { setAccessToken } from "@/auth-state";
-import { authServiceClient } from "@/connect";
+import AuthPageLayout, { AuthBackLink } from "@/components/AuthPageLayout";
+import { authServiceClient, userServiceClient } from "@/connect";
 import { useAuth } from "@/contexts/AuthContext";
-import { absolutifyLink } from "@/helpers/utils";
 import useNavigateTo from "@/hooks/useNavigateTo";
-import { handleError } from "@/lib/error";
+import { absolutifyLink } from "@/lib/browser";
+import { getErrorMessage } from "@/lib/error";
+import { ROUTES } from "@/router/routes";
+import { buildAuthRoute, getSafeRedirectPath } from "@/utils/auth-redirect";
+import { useTranslate } from "@/utils/i18n";
 import { validateOAuthState } from "@/utils/oauth";
 
 interface State {
-  loading: boolean;
   errorMessage: string;
+  returnUrl?: string;
 }
 
 const AuthCallback = () => {
+  const t = useTranslate();
   const navigateTo = useNavigateTo();
-  const { initialize } = useAuth();
+  const { currentUser, initialize, isInitialized } = useAuth();
   const [searchParams] = useSearchParams();
   const handledRef = useRef(false);
   const [state, setState] = useState<State>({
-    loading: true,
     errorMessage: "",
   });
 
   useEffect(() => {
+    if (!isInitialized) {
+      return;
+    }
     if (handledRef.current) {
       return;
     }
@@ -35,18 +43,13 @@ const AuthCallback = () => {
     const errorUri = searchParams.get("error_uri");
 
     if (error) {
-      // OAuth provider returned an error
-      let errorMessage = `OAuth error: ${error}`;
-      if (errorDescription) {
-        errorMessage += `\n${decodeURIComponent(errorDescription)}`;
-      }
-      if (errorUri) {
-        errorMessage += `\nMore info: ${errorUri}`;
-      }
-
+      const oauthState = searchParams.get("state");
+      const validatedState = oauthState ? validateOAuthState(oauthState) : null;
+      // The provider's own words, which Memos cannot translate, without English labels around them.
+      // The search params are already decoded.
       setState({
-        loading: false,
-        errorMessage,
+        errorMessage: [errorDescription, error, errorUri].filter(Boolean).join("\n"),
+        returnUrl: validatedState?.returnUrl,
       });
       return;
     }
@@ -56,8 +59,7 @@ const AuthCallback = () => {
 
     if (!code || !state) {
       setState({
-        loading: false,
-        errorMessage: "Failed to authorize. Missing authorization code or state parameter.",
+        errorMessage: t("auth.callback-incomplete"),
       });
       return;
     }
@@ -65,61 +67,91 @@ const AuthCallback = () => {
     // Validate OAuth state (CSRF protection) and retrieve PKCE code_verifier
     const validatedState = validateOAuthState(state);
     if (!validatedState) {
+      // Most often the sign-in took longer than the state lives, or the page was reloaded.
       setState({
-        loading: false,
-        errorMessage: "Failed to authorize. Invalid or expired state parameter. This may indicate a CSRF attack attempt.",
+        errorMessage: t("auth.callback-expired"),
       });
       return;
     }
 
-    const { identityProviderName, returnUrl, codeVerifier } = validatedState;
+    const { flowMode, identityProviderName, returnUrl, linkingUserName, codeVerifier } = validatedState;
     const redirectUri = absolutifyLink("/auth/callback");
-
     (async () => {
       try {
-        const response = await authServiceClient.signIn({
-          credentials: {
-            case: "ssoCredentials",
-            value: {
-              idpName: identityProviderName,
-              code,
-              redirectUri,
-              codeVerifier: codeVerifier || "", // Pass PKCE code_verifier for token exchange
+        if (flowMode === "link") {
+          // Signed out, or signed in as someone else, since linking started.
+          if (!currentUser?.name || (linkingUserName && currentUser.name !== linkingUserName)) {
+            setState({ errorMessage: t("error.link-identity-failed"), returnUrl });
+            return;
+          }
+          await userServiceClient.createLinkedIdentity({
+            parent: currentUser.name,
+            identityProvider: identityProviderName,
+            code,
+            redirectUri,
+            codeVerifier: codeVerifier || "",
+          });
+        } else {
+          const response = await authServiceClient.signIn({
+            credentials: {
+              case: "ssoCredentials",
+              value: {
+                identityProvider: identityProviderName,
+                code,
+                redirectUri,
+                codeVerifier: codeVerifier || "", // Pass PKCE code_verifier for token exchange
+              },
             },
-          },
-        });
-        // Store access token from login response
-        if (response.accessToken) {
-          setAccessToken(response.accessToken, response.accessTokenExpiresAt ? timestampDate(response.accessTokenExpiresAt) : undefined);
+          });
+          // Store access token from login response
+          if (response.accessToken) {
+            setAccessToken(
+              response.accessToken,
+              response.accessTokenExpireTime ? timestampDate(response.accessTokenExpireTime) : undefined,
+            );
+          }
         }
         setState({
-          loading: false,
           errorMessage: "",
         });
         await initialize();
-        // Redirect to return URL if specified, otherwise home
-        navigateTo(returnUrl || "/");
+        // Defense-in-depth: even though `returnUrl` was sanitized before being
+        // stored (see storeOAuthState in SignIn), re-validate on the way out so
+        // a corrupted state entry can never be used for an open redirect.
+        navigateTo(getSafeRedirectPath(returnUrl) ?? ROUTES.HOME);
       } catch (error: unknown) {
-        handleError(error, () => {}, {
-          fallbackMessage: "Failed to authenticate.",
-          onError: (err) => {
-            const message = err instanceof Error ? err.message : "Failed to authenticate.";
-            setState({
-              loading: false,
-              errorMessage: message,
-            });
-          },
+        console.error(error);
+        // The server's message without its status code, or a translated one where there is one.
+        const fallback = flowMode === "link" ? t("error.link-identity-failed") : t("error.authenticate-failed");
+        setState({
+          errorMessage: getErrorMessage(error, fallback),
+          returnUrl,
         });
       }
     })();
-  }, [searchParams, navigateTo]);
+  }, [currentUser?.name, initialize, isInitialized, navigateTo, searchParams]);
 
-  if (state.loading) return null;
+  // A success navigates away, so without an error the page only ever shows the wait.
+  if (!state.errorMessage) {
+    return (
+      <AuthPageLayout>
+        <div className="flex justify-center py-6 text-mu-text-secondary">
+          <Spinner />
+        </div>
+      </AuthPageLayout>
+    );
+  }
 
   return (
-    <div className="p-4 py-24 w-full h-full flex justify-center items-center">
-      <div className="max-w-lg font-mono whitespace-pre-wrap opacity-80">{state.errorMessage}</div>
-    </div>
+    <AuthPageLayout title={t("auth.callback-failed-title")}>
+      <pre
+        role="alert"
+        className="m-0 rounded-mu-md bg-mu-well px-2.5 py-2 font-mono mu-caption-xs whitespace-pre-wrap break-words text-mu-text-secondary"
+      >
+        {state.errorMessage}
+      </pre>
+      <AuthBackLink to={buildAuthRoute({ autoSignIn: false, redirect: state.returnUrl })} />
+    </AuthPageLayout>
   );
 };
 

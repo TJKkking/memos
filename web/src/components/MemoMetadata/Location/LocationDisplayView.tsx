@@ -1,51 +1,39 @@
-import { LatLng } from "leaflet";
+import { Popover } from "@usememos/ui";
 import { MapPinIcon } from "lucide-react";
 import { useState } from "react";
-import { LocationPicker } from "@/components/map";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { cn } from "@/lib/utils";
-import type { Location } from "@/types/proto/api/v1/memo_service_pb";
+import { METADATA_ROW_CLASSES, METADATA_ROW_TEXT_CLASSES, MetadataRowIconSlot } from "@/components/MemoMetadata/MetadataSection";
+import { LazyLocationPicker } from "@/components/map/LazyLocationPicker";
+import type { Location } from "@/types/proto/api/memo_service_pb";
+import { getLocationCoordinatesText, getLocationDisplayText } from "./locationHelpers";
 
 interface LocationDisplayViewProps {
   location?: Location;
-  className?: string;
 }
 
-const LocationDisplayView = ({ location, className }: LocationDisplayViewProps) => {
+/** The memo's location as a metadata row; the row fills while its map is open. */
+const LocationDisplayView = ({ location }: LocationDisplayViewProps) => {
   const [popoverOpen, setPopoverOpen] = useState<boolean>(false);
 
   if (!location) {
     return null;
   }
 
-  const displayText = location.placeholder || `Position: [${location.latitude}, ${location.longitude}]`;
+  const displayText = getLocationDisplayText(location);
 
   return (
-    <Popover open={popoverOpen} onOpenChange={setPopoverOpen}>
-      <PopoverTrigger asChild>
-        <div
-          className={cn(
-            "w-full flex flex-row gap-2 cursor-pointer",
-            "relative inline-flex items-center gap-1.5 px-2 h-7 rounded-md border border-border bg-muted/20 hover:bg-accent/20 text-muted-foreground hover:text-foreground text-xs transition-colors",
-            className,
-          )}
-          onClick={() => setPopoverOpen(true)}
-        >
-          <span className="shrink-0 text-muted-foreground">
-            <MapPinIcon className="w-3.5 h-3.5" />
-          </span>
-          <span className="text-nowrap opacity-80">
-            [{location.latitude.toFixed(2)}°, {location.longitude.toFixed(2)}°]
-          </span>
-          <span className="text-nowrap truncate">{displayText}</span>
+    <Popover.Root open={popoverOpen} onOpenChange={setPopoverOpen}>
+      <Popover.Trigger render={<button type="button" title={displayText} className={METADATA_ROW_CLASSES} />}>
+        <MetadataRowIconSlot icon={MapPinIcon} />
+        <span className={METADATA_ROW_TEXT_CLASSES}>{displayText}</span>
+      </Popover.Trigger>
+      <Popover.Popup align="start" className="w-80" aria-label={displayText}>
+        {popoverOpen && <LazyLocationPicker latlng={{ lat: location.latitude, lng: location.longitude }} readonly className="h-52" />}
+        <div className="space-y-1">
+          {location.placeholder.trim() && <p className="wrap-anywhere mu-label">{displayText}</p>}
+          <p className="mu-caption tabular-nums text-mu-text-secondary">{getLocationCoordinatesText(location, 6)}</p>
         </div>
-      </PopoverTrigger>
-      <PopoverContent align="start">
-        <div className="min-w-80 sm:w-lg flex flex-col justify-start items-start">
-          <LocationPicker latlng={new LatLng(location.latitude, location.longitude)} readonly={true} />
-        </div>
-      </PopoverContent>
-    </Popover>
+      </Popover.Popup>
+    </Popover.Root>
   );
 };
 

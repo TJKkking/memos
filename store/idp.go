@@ -77,7 +77,7 @@ func (s *Store) GetIdentityProvider(ctx context.Context, find *FindIdentityProvi
 		return nil, nil
 	}
 	if len(list) > 1 {
-		return nil, errors.Errorf("Found multiple identity providers with ID %d", *find.ID)
+		return nil, errors.New("found multiple identity providers")
 	}
 
 	identityProvider := list[0]

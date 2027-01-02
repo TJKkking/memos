@@ -2,8 +2,11 @@ package test
 
 import (
 	"context"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -57,7 +60,7 @@ func TestUserSettingGetByUserID(t *testing.T) {
 	// Get non-existent key
 	nonExistentSetting, err := ts.GetUserSetting(ctx, &store.FindUserSetting{
 		UserID: &user.ID,
-		Key:    storepb.UserSetting_SHORTCUTS,
+		Key:    storepb.UserSetting_MEMO_VIEWS,
 	})
 	require.NoError(t, err)
 	require.Nil(t, nonExistentSetting)
@@ -163,6 +166,42 @@ func TestUserSettingRefreshTokens(t *testing.T) {
 	require.Equal(t, "token-2", tokens[0].TokenId)
 
 	ts.Close()
+}
+
+func TestUserSettingRefreshTokensConcurrentAdds(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	ts := NewTestingStore(ctx, t)
+	defer ts.Close()
+	user, err := createTestingHostUser(ctx, ts)
+	require.NoError(t, err)
+
+	const tokenCount = 16
+	start := make(chan struct{})
+	errCh := make(chan error, tokenCount)
+	var wg sync.WaitGroup
+	for i := range tokenCount {
+		tokenID := strconv.Itoa(i)
+		wg.Go(func() {
+			<-start
+			errCh <- ts.AddUserRefreshToken(ctx, user.ID, &storepb.RefreshTokensUserSetting_RefreshToken{TokenId: tokenID})
+		})
+	}
+	close(start)
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		require.NoError(t, err)
+	}
+
+	tokens, err := ts.GetUserRefreshTokens(ctx, user.ID)
+	require.NoError(t, err)
+	require.Len(t, tokens, tokenCount)
+	seen := make(map[string]bool, tokenCount)
+	for _, token := range tokens {
+		require.False(t, seen[token.TokenId], "duplicate token %q", token.TokenId)
+		seen[token.TokenId] = true
+	}
 }
 
 func TestUserSettingPersonalAccessTokens(t *testing.T) {
@@ -284,36 +323,244 @@ func TestUserSettingWebhooks(t *testing.T) {
 	ts.Close()
 }
 
-func TestUserSettingShortcuts(t *testing.T) {
+func TestUserSettingWebhooksConcurrentAdds(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	ts := NewTestingStore(ctx, t)
+	defer ts.Close()
+	user, err := createTestingHostUser(ctx, ts)
+	require.NoError(t, err)
+
+	const webhookCount = 16
+	start := make(chan struct{})
+	errCh := make(chan error, webhookCount)
+	var wg sync.WaitGroup
+	for i := range webhookCount {
+		id := "webhook-" + strconv.Itoa(i)
+		wg.Go(func() {
+			<-start
+			errCh <- ts.AddUserWebhook(ctx, user.ID, &storepb.WebhooksUserSetting_Webhook{
+				Id:    id,
+				Title: "Hook " + id,
+				Url:   "https://example.com/" + id,
+			})
+		})
+	}
+	close(start)
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		require.NoError(t, err)
+	}
+
+	webhooks, err := ts.GetUserWebhooks(ctx, user.ID)
+	require.NoError(t, err)
+	require.Len(t, webhooks, webhookCount)
+}
+
+func TestUserSettingWebhooksConcurrentReadAndUpdate(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	ts := NewTestingStore(ctx, t)
+	defer ts.Close()
+	user, err := createTestingHostUser(ctx, ts)
+	require.NoError(t, err)
+
+	err = ts.AddUserWebhook(ctx, user.ID, &storepb.WebhooksUserSetting_Webhook{
+		Id:    "webhook-1",
+		Title: "Initial",
+		Url:   "https://example.com/initial",
+	})
+	require.NoError(t, err)
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		<-start
+		for i := range 20 {
+			_ = ts.UpdateUserWebhook(ctx, user.ID, &storepb.WebhooksUserSetting_Webhook{
+				Id:    "webhook-1",
+				Title: "Title-" + strconv.Itoa(i),
+				Url:   "https://example.com/" + strconv.Itoa(i),
+			})
+		}
+	})
+	wg.Go(func() {
+		<-start
+		for range 40 {
+			hooks, getErr := ts.GetUserWebhooks(ctx, user.ID)
+			if getErr == nil && len(hooks) > 0 {
+				_ = hooks[0].Title
+			}
+		}
+	})
+	close(start)
+	wg.Wait()
+}
+
+func TestUserSettingWebhooksUpdateFailureDoesNotCorruptCache(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	ts := NewTestingStore(ctx, t)
+	defer ts.Close()
+	user, err := createTestingHostUser(ctx, ts)
+	require.NoError(t, err)
+
+	err = ts.AddUserWebhook(ctx, user.ID, &storepb.WebhooksUserSetting_Webhook{
+		Id:    "webhook-1",
+		Title: "Deploy Hook",
+		Url:   "https://example.com/webhook",
+	})
+	require.NoError(t, err)
+
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	err = ts.UpdateUserWebhook(canceledCtx, user.ID, &storepb.WebhooksUserSetting_Webhook{
+		Id:    "webhook-1",
+		Title: "Unpersisted Hook",
+		Url:   "https://example.com/unpersisted",
+	})
+	require.Error(t, err)
+
+	webhooks, err := ts.GetUserWebhooks(ctx, user.ID)
+	require.NoError(t, err)
+	require.Len(t, webhooks, 1)
+	require.Equal(t, "Deploy Hook", webhooks[0].Title)
+}
+
+func TestUserSettingCacheIsolationAndConcurrency(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	ts := NewTestingStore(ctx, t)
+	defer ts.Close()
+	user, err := createTestingHostUser(ctx, ts)
+	require.NoError(t, err)
+
+	// Mutating returned settings from UpsertUserSetting, ListUserSettings, and GetUserSetting
+	// must not corrupt cached entries.
+	upserted, err := ts.UpsertUserSetting(ctx, &storepb.UserSetting{
+		UserId: user.ID,
+		Key:    storepb.UserSetting_GENERAL,
+		Value: &storepb.UserSetting_General{
+			General: &storepb.GeneralUserSetting{Locale: "en"},
+		},
+	})
+	require.NoError(t, err)
+	upserted.GetGeneral().Locale = "corrupted-upsert"
+
+	listed, err := ts.ListUserSettings(ctx, &store.FindUserSetting{
+		UserID: &user.ID,
+		Key:    storepb.UserSetting_GENERAL,
+	})
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	require.Equal(t, "en", listed[0].GetGeneral().Locale)
+	listed[0].GetGeneral().Locale = "corrupted-list"
+
+	fetched, err := ts.GetUserSetting(ctx, &store.FindUserSetting{
+		UserID: &user.ID,
+		Key:    storepb.UserSetting_GENERAL,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, fetched)
+	require.Equal(t, "en", fetched.GetGeneral().Locale)
+	fetched.GetGeneral().Locale = "corrupted-get"
+
+	fetchedAgain, err := ts.GetUserSetting(ctx, &store.FindUserSetting{
+		UserID: &user.ID,
+		Key:    storepb.UserSetting_GENERAL,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, fetchedAgain)
+	require.Equal(t, "en", fetchedAgain.GetGeneral().Locale)
+
+	// Mutating returned PATs and refresh tokens must not corrupt cache.
+	err = ts.AddUserPersonalAccessToken(ctx, user.ID, &storepb.PersonalAccessTokensUserSetting_PersonalAccessToken{
+		TokenId:     "pat-1",
+		TokenHash:   "hash-1",
+		Description: "original-pat",
+	})
+	require.NoError(t, err)
+	pats, err := ts.GetUserPersonalAccessTokens(ctx, user.ID)
+	require.NoError(t, err)
+	require.Len(t, pats, 1)
+	pats[0].Description = "mutated-pat"
+
+	patsAgain, err := ts.GetUserPersonalAccessTokens(ctx, user.ID)
+	require.NoError(t, err)
+	require.Len(t, patsAgain, 1)
+	require.Equal(t, "original-pat", patsAgain[0].Description)
+
+	err = ts.AddUserRefreshToken(ctx, user.ID, &storepb.RefreshTokensUserSetting_RefreshToken{
+		TokenId: "rt-1",
+	})
+	require.NoError(t, err)
+	rt, err := ts.GetUserRefreshTokenByID(ctx, user.ID, "rt-1")
+	require.NoError(t, err)
+	require.NotNil(t, rt)
+	rt.TokenId = "mutated-rt"
+
+	rtAgain, err := ts.GetUserRefreshTokenByID(ctx, user.ID, "rt-1")
+	require.NoError(t, err)
+	require.NotNil(t, rtAgain)
+	require.Equal(t, "rt-1", rtAgain.TokenId)
+
+	// Concurrent PAT appends and reads must not race on cached slices.
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		<-start
+		for i := range 15 {
+			_ = ts.AddUserPersonalAccessToken(ctx, user.ID, &storepb.PersonalAccessTokensUserSetting_PersonalAccessToken{
+				TokenId:     "pat-c-" + strconv.Itoa(i),
+				TokenHash:   "hash-c-" + strconv.Itoa(i),
+				Description: "concurrent-" + strconv.Itoa(i),
+			})
+		}
+	})
+	wg.Go(func() {
+		<-start
+		for range 30 {
+			got, getErr := ts.GetUserPersonalAccessTokens(ctx, user.ID)
+			if getErr == nil && len(got) > 0 {
+				got[0].Description = "reader-local"
+			}
+		}
+	})
+	close(start)
+	wg.Wait()
+}
+
+func TestUserSettingMemoViews(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	ts := NewTestingStore(ctx, t)
 	user, err := createTestingHostUser(ctx, ts)
 	require.NoError(t, err)
 
-	// Create shortcuts setting
-	shortcuts := &storepb.ShortcutsUserSetting{
-		Shortcuts: []*storepb.ShortcutsUserSetting_Shortcut{
-			{Id: "shortcut-1", Title: "Work Notes", Filter: "tag:work"},
-			{Id: "shortcut-2", Title: "Personal", Filter: "tag:personal"},
+	// Create memoViews setting
+	memoViews := &storepb.MemoViewsUserSetting{
+		MemoViews: []*storepb.MemoViewsUserSetting_MemoView{
+			{Id: "memoView-1", Title: "Work Notes", Filter: "tag:work"},
+			{Id: "memoView-2", Title: "Personal", Filter: "tag:personal"},
 		},
 	}
 	_, err = ts.UpsertUserSetting(ctx, &storepb.UserSetting{
 		UserId: user.ID,
-		Key:    storepb.UserSetting_SHORTCUTS,
-		Value:  &storepb.UserSetting_Shortcuts{Shortcuts: shortcuts},
+		Key:    storepb.UserSetting_MEMO_VIEWS,
+		Value:  &storepb.UserSetting_MemoViews{MemoViews: memoViews},
 	})
 	require.NoError(t, err)
 
 	// Retrieve and verify
 	setting, err := ts.GetUserSetting(ctx, &store.FindUserSetting{
 		UserID: &user.ID,
-		Key:    storepb.UserSetting_SHORTCUTS,
+		Key:    storepb.UserSetting_MEMO_VIEWS,
 	})
 	require.NoError(t, err)
 	require.NotNil(t, setting)
-	require.Len(t, setting.GetShortcuts().Shortcuts, 2)
-	require.Equal(t, "Work Notes", setting.GetShortcuts().Shortcuts[0].Title)
+	require.Len(t, setting.GetMemoViews().MemoViews, 2)
+	require.Equal(t, "Work Notes", setting.GetMemoViews().MemoViews[0].Title)
 
 	ts.Close()
 }
@@ -358,7 +605,7 @@ func TestUserSettingGetUserByPATHashNotFound(t *testing.T) {
 
 	// Lookup non-existent PAT hash
 	result, err := ts.GetUserByPATHash(ctx, "non-existent-hash")
-	require.Error(t, err)
+	require.NoError(t, err)
 	require.Nil(t, result)
 
 	ts.Close()
@@ -374,12 +621,8 @@ func TestUserSettingGetUserByPATHashNoTokensKey(t *testing.T) {
 	// User exists but has no PERSONAL_ACCESS_TOKENS key at all
 	// This simulates fresh users or users upgraded from v0.25.3
 	result, err := ts.GetUserByPATHash(ctx, "any-hash")
-	require.Error(t, err)
+	require.NoError(t, err)
 	require.Nil(t, result)
-	// Error could be "PAT not found" (Postgres) or "sql: no rows in result set" (SQLite/MySQL)
-	require.True(t,
-		strings.Contains(err.Error(), "PAT not found") || strings.Contains(err.Error(), "no rows"),
-		"expected PAT not found or no rows error, got: %v", err)
 
 	// Now add a PAT for the user
 	pat := &storepb.PersonalAccessTokensUserSetting_PersonalAccessToken{
@@ -420,12 +663,8 @@ func TestUserSettingGetUserByPATHashEmptyTokensArray(t *testing.T) {
 
 	// Lookup should fail gracefully, not crash
 	result, err := ts.GetUserByPATHash(ctx, "any-hash")
-	require.Error(t, err)
+	require.NoError(t, err)
 	require.Nil(t, result)
-	// Error could be "PAT not found" (Postgres) or "sql: no rows in result set" (SQLite/MySQL)
-	require.True(t,
-		strings.Contains(err.Error(), "PAT not found") || strings.Contains(err.Error(), "no rows"),
-		"expected PAT not found or no rows error, got: %v", err)
 
 	ts.Close()
 }
@@ -476,7 +715,7 @@ func TestUserSettingGetUserByPATHashWithOtherUsers(t *testing.T) {
 
 	// Should not find non-existent hash even with mixed user states
 	result, err = ts.GetUserByPATHash(ctx, "non-existent")
-	require.Error(t, err)
+	require.NoError(t, err)
 	require.Nil(t, result)
 
 	ts.Close()
@@ -587,6 +826,14 @@ func TestUserSettingUpdatePATLastUsed(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, pats, 1)
 	require.NotNil(t, pats[0].LastUsedAt)
+	require.Equal(t, now.AsTime(), pats[0].LastUsedAt.AsTime())
+
+	// An older asynchronous update must not make the last-used time regress.
+	err = ts.UpdatePATLastUsed(ctx, user.ID, "pat-update-test", timestamppb.New(now.AsTime().Add(-time.Hour)))
+	require.NoError(t, err)
+	pats, err = ts.GetUserPersonalAccessTokens(ctx, user.ID)
+	require.NoError(t, err)
+	require.Equal(t, now.AsTime(), pats[0].LastUsedAt.AsTime())
 
 	ts.Close()
 }
@@ -647,7 +894,7 @@ func TestUserSettingGetUserByPATHashAfterRemoval(t *testing.T) {
 
 	// Should no longer be found
 	result, err = ts.GetUserByPATHash(ctx, patHash)
-	require.Error(t, err)
+	require.NoError(t, err)
 	require.Nil(t, result)
 
 	ts.Close()
@@ -698,7 +945,7 @@ func TestUserSettingGetUserByPATHashLargeTokenCount(t *testing.T) {
 	// Create many PATs for the same user
 	tokenCount := 10
 	hashes := make([]string, tokenCount)
-	for i := 0; i < tokenCount; i++ {
+	for i := range tokenCount {
 		hashes[i] = "pat-hash-" + string(rune('A'+i)) + "-large-test"
 		err = ts.AddUserPersonalAccessToken(ctx, user.ID, &storepb.PersonalAccessTokensUserSetting_PersonalAccessToken{
 			TokenId:     "pat-large-" + string(rune('A'+i)),
@@ -720,6 +967,49 @@ func TestUserSettingGetUserByPATHashLargeTokenCount(t *testing.T) {
 	ts.Close()
 }
 
+func TestUserSettingGetUserByPATHashCorruptRow(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	ts := NewTestingStore(ctx, t)
+	user, err := createTestingHostUser(ctx, ts)
+	require.NoError(t, err)
+	other, err := createTestingUserWithRole(ctx, ts, "pat-corrupt-other", store.RoleUser)
+	require.NoError(t, err)
+
+	// A stored row the server cannot decode (lastUsedAt is not a timestamp).
+	const corruptHash = "pat-hash-corrupt"
+	_, err = ts.GetDriver().UpsertUserSetting(ctx, &store.UserSetting{
+		UserID: user.ID,
+		Key:    storepb.UserSetting_PERSONAL_ACCESS_TOKENS,
+		Value:  `{"tokens":[{"tokenId":"pat-corrupt","tokenHash":"` + corruptHash + `","lastUsedAt":""}]}`,
+	})
+	require.NoError(t, err)
+
+	// Looking up the corrupt token is a lookup failure, not a miss.
+	result, err := ts.GetUserByPATHash(ctx, corruptHash)
+	require.Error(t, err)
+	require.Nil(t, result)
+
+	// Other users' tokens still resolve.
+	const otherHash = "pat-hash-other-healthy"
+	err = ts.AddUserPersonalAccessToken(ctx, other.ID, &storepb.PersonalAccessTokensUserSetting_PersonalAccessToken{
+		TokenId:   "pat-other",
+		TokenHash: otherHash,
+	})
+	require.NoError(t, err)
+	result, err = ts.GetUserByPATHash(ctx, otherHash)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.Equal(t, other.ID, result.UserID)
+
+	// An unknown hash is still a plain miss.
+	result, err = ts.GetUserByPATHash(ctx, "pat-hash-unknown")
+	require.NoError(t, err)
+	require.Nil(t, result)
+
+	ts.Close()
+}
+
 func TestUserSettingMultipleSettingTypes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -735,13 +1025,13 @@ func TestUserSettingMultipleSettingTypes(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// Create SHORTCUTS setting
+	// Create MEMO_VIEWS setting
 	_, err = ts.UpsertUserSetting(ctx, &storepb.UserSetting{
 		UserId: user.ID,
-		Key:    storepb.UserSetting_SHORTCUTS,
-		Value: &storepb.UserSetting_Shortcuts{Shortcuts: &storepb.ShortcutsUserSetting{
-			Shortcuts: []*storepb.ShortcutsUserSetting_Shortcut{
-				{Id: "s1", Title: "Shortcut 1"},
+		Key:    storepb.UserSetting_MEMO_VIEWS,
+		Value: &storepb.UserSetting_MemoViews{MemoViews: &storepb.MemoViewsUserSetting{
+			MemoViews: []*storepb.MemoViewsUserSetting_MemoView{
+				{Id: "s1", Title: "MemoView 1"},
 			},
 		}},
 	})
@@ -764,9 +1054,9 @@ func TestUserSettingMultipleSettingTypes(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "ja", generalSetting.GetGeneral().Locale)
 
-	shortcutsSetting, err := ts.GetUserSetting(ctx, &store.FindUserSetting{UserID: &user.ID, Key: storepb.UserSetting_SHORTCUTS})
+	memoViewsSetting, err := ts.GetUserSetting(ctx, &store.FindUserSetting{UserID: &user.ID, Key: storepb.UserSetting_MEMO_VIEWS})
 	require.NoError(t, err)
-	require.Len(t, shortcutsSetting.GetShortcuts().Shortcuts, 1)
+	require.Len(t, memoViewsSetting.GetMemoViews().MemoViews, 1)
 
 	patsSetting, err := ts.GetUserSetting(ctx, &store.FindUserSetting{UserID: &user.ID, Key: storepb.UserSetting_PERSONAL_ACCESS_TOKENS})
 	require.NoError(t, err)
@@ -775,7 +1065,41 @@ func TestUserSettingMultipleSettingTypes(t *testing.T) {
 	ts.Close()
 }
 
-func TestUserSettingShortcutsEdgeCases(t *testing.T) {
+func TestUserSettingEditor(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	ts := NewTestingStore(ctx, t)
+	user, err := createTestingHostUser(ctx, ts)
+	require.NoError(t, err)
+
+	_, err = ts.UpsertUserSetting(ctx, &storepb.UserSetting{
+		UserId: user.ID,
+		Key:    storepb.UserSetting_EDITOR,
+		Value:  &storepb.UserSetting_Editor{Editor: &storepb.EditorUserSetting{SourceMode: true}},
+	})
+	require.NoError(t, err)
+
+	setting, err := ts.GetUserSetting(ctx, &store.FindUserSetting{UserID: &user.ID, Key: storepb.UserSetting_EDITOR})
+	require.NoError(t, err)
+	require.NotNil(t, setting)
+	require.True(t, setting.GetEditor().GetSourceMode())
+
+	_, err = ts.UpsertUserSetting(ctx, &storepb.UserSetting{
+		UserId: user.ID,
+		Key:    storepb.UserSetting_EDITOR,
+		Value:  &storepb.UserSetting_Editor{Editor: &storepb.EditorUserSetting{SourceMode: false}},
+	})
+	require.NoError(t, err)
+
+	setting, err = ts.GetUserSetting(ctx, &store.FindUserSetting{UserID: &user.ID, Key: storepb.UserSetting_EDITOR})
+	require.NoError(t, err)
+	require.NotNil(t, setting)
+	require.False(t, setting.GetEditor().GetSourceMode())
+
+	ts.Close()
+}
+
+func TestUserSettingMemoViewsEdgeCases(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	ts := NewTestingStore(ctx, t)
@@ -786,101 +1110,179 @@ func TestUserSettingShortcutsEdgeCases(t *testing.T) {
 	// Includes quotes, backslashes, newlines, and other JSON-sensitive characters
 	specialCharsFilter := `tag in ["work", "project"] && content.contains("urgent")`
 	specialCharsTitle := `Work "Urgent" \ Notes`
-	shortcuts := &storepb.ShortcutsUserSetting{
-		Shortcuts: []*storepb.ShortcutsUserSetting_Shortcut{
+	memoViews := &storepb.MemoViewsUserSetting{
+		MemoViews: []*storepb.MemoViewsUserSetting_MemoView{
 			{Id: "s1", Title: specialCharsTitle, Filter: specialCharsFilter},
 		},
 	}
 	_, err = ts.UpsertUserSetting(ctx, &storepb.UserSetting{
 		UserId: user.ID,
-		Key:    storepb.UserSetting_SHORTCUTS,
-		Value:  &storepb.UserSetting_Shortcuts{Shortcuts: shortcuts},
+		Key:    storepb.UserSetting_MEMO_VIEWS,
+		Value:  &storepb.UserSetting_MemoViews{MemoViews: memoViews},
 	})
 	require.NoError(t, err)
 
 	setting, err := ts.GetUserSetting(ctx, &store.FindUserSetting{
 		UserID: &user.ID,
-		Key:    storepb.UserSetting_SHORTCUTS,
+		Key:    storepb.UserSetting_MEMO_VIEWS,
 	})
 	require.NoError(t, err)
 	require.NotNil(t, setting)
-	require.Len(t, setting.GetShortcuts().Shortcuts, 1)
-	require.Equal(t, specialCharsTitle, setting.GetShortcuts().Shortcuts[0].Title)
-	require.Equal(t, specialCharsFilter, setting.GetShortcuts().Shortcuts[0].Filter)
+	require.Len(t, setting.GetMemoViews().MemoViews, 1)
+	require.Equal(t, specialCharsTitle, setting.GetMemoViews().MemoViews[0].Title)
+	require.Equal(t, specialCharsFilter, setting.GetMemoViews().MemoViews[0].Filter)
 
 	// Case 2: Unicode characters
 	unicodeFilter := `tag in ["你好", "世界"]`
-	unicodeTitle := `My 🚀 Shortcuts`
-	shortcuts = &storepb.ShortcutsUserSetting{
-		Shortcuts: []*storepb.ShortcutsUserSetting_Shortcut{
+	unicodeTitle := `My 🚀 MemoViews`
+	memoViews = &storepb.MemoViewsUserSetting{
+		MemoViews: []*storepb.MemoViewsUserSetting_MemoView{
 			{Id: "s2", Title: unicodeTitle, Filter: unicodeFilter},
 		},
 	}
 	_, err = ts.UpsertUserSetting(ctx, &storepb.UserSetting{
 		UserId: user.ID,
-		Key:    storepb.UserSetting_SHORTCUTS,
-		Value:  &storepb.UserSetting_Shortcuts{Shortcuts: shortcuts},
+		Key:    storepb.UserSetting_MEMO_VIEWS,
+		Value:  &storepb.UserSetting_MemoViews{MemoViews: memoViews},
 	})
 	require.NoError(t, err)
 
 	setting, err = ts.GetUserSetting(ctx, &store.FindUserSetting{
 		UserID: &user.ID,
-		Key:    storepb.UserSetting_SHORTCUTS,
+		Key:    storepb.UserSetting_MEMO_VIEWS,
 	})
 	require.NoError(t, err)
 	require.NotNil(t, setting)
-	require.Len(t, setting.GetShortcuts().Shortcuts, 1)
-	require.Equal(t, unicodeTitle, setting.GetShortcuts().Shortcuts[0].Title)
-	require.Equal(t, unicodeFilter, setting.GetShortcuts().Shortcuts[0].Filter)
+	require.Len(t, setting.GetMemoViews().MemoViews, 1)
+	require.Equal(t, unicodeTitle, setting.GetMemoViews().MemoViews[0].Title)
+	require.Equal(t, unicodeFilter, setting.GetMemoViews().MemoViews[0].Filter)
 
-	// Case 3: Empty shortcuts list
-	// Should allow saving an empty list (clearing shortcuts)
-	shortcuts = &storepb.ShortcutsUserSetting{
-		Shortcuts: []*storepb.ShortcutsUserSetting_Shortcut{},
+	// Case 3: Empty memoViews list
+	// Should allow saving an empty list (clearing memoViews)
+	memoViews = &storepb.MemoViewsUserSetting{
+		MemoViews: []*storepb.MemoViewsUserSetting_MemoView{},
 	}
 	_, err = ts.UpsertUserSetting(ctx, &storepb.UserSetting{
 		UserId: user.ID,
-		Key:    storepb.UserSetting_SHORTCUTS,
-		Value:  &storepb.UserSetting_Shortcuts{Shortcuts: shortcuts},
+		Key:    storepb.UserSetting_MEMO_VIEWS,
+		Value:  &storepb.UserSetting_MemoViews{MemoViews: memoViews},
 	})
 	require.NoError(t, err)
 
 	setting, err = ts.GetUserSetting(ctx, &store.FindUserSetting{
 		UserID: &user.ID,
-		Key:    storepb.UserSetting_SHORTCUTS,
+		Key:    storepb.UserSetting_MEMO_VIEWS,
 	})
 	require.NoError(t, err)
 	require.NotNil(t, setting)
-	require.NotNil(t, setting.GetShortcuts())
-	require.Len(t, setting.GetShortcuts().Shortcuts, 0)
+	require.NotNil(t, setting.GetMemoViews())
+	require.Len(t, setting.GetMemoViews().MemoViews, 0)
 
 	// Case 4: Large filter string
 	// Test reasonable large string handling (e.g. 4KB)
 	largeFilter := strings.Repeat("tag:long_tag_name ", 200)
-	shortcuts = &storepb.ShortcutsUserSetting{
-		Shortcuts: []*storepb.ShortcutsUserSetting_Shortcut{
+	memoViews = &storepb.MemoViewsUserSetting{
+		MemoViews: []*storepb.MemoViewsUserSetting_MemoView{
 			{Id: "s3", Title: "Large Filter", Filter: largeFilter},
 		},
 	}
 	_, err = ts.UpsertUserSetting(ctx, &storepb.UserSetting{
 		UserId: user.ID,
-		Key:    storepb.UserSetting_SHORTCUTS,
-		Value:  &storepb.UserSetting_Shortcuts{Shortcuts: shortcuts},
+		Key:    storepb.UserSetting_MEMO_VIEWS,
+		Value:  &storepb.UserSetting_MemoViews{MemoViews: memoViews},
 	})
 	require.NoError(t, err)
 
 	setting, err = ts.GetUserSetting(ctx, &store.FindUserSetting{
 		UserID: &user.ID,
-		Key:    storepb.UserSetting_SHORTCUTS,
+		Key:    storepb.UserSetting_MEMO_VIEWS,
 	})
 	require.NoError(t, err)
 	require.NotNil(t, setting)
-	require.Equal(t, largeFilter, setting.GetShortcuts().Shortcuts[0].Filter)
+	require.Equal(t, largeFilter, setting.GetMemoViews().MemoViews[0].Filter)
 
 	ts.Close()
 }
 
-func TestUserSettingShortcutsPartialUpdate(t *testing.T) {
+func TestUserMemoViewConcurrentPartialUpdates(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	ts := NewTestingStore(ctx, t)
+	defer ts.Close()
+
+	user, err := createTestingHostUser(ctx, ts)
+	require.NoError(t, err)
+	require.NoError(t, ts.AddUserMemoView(ctx, user.ID, &storepb.MemoViewsUserSetting_MemoView{
+		Id:     "work",
+		Title:  "Original title",
+		Filter: `tag in ["original"]`,
+		Icon:   &storepb.MemoViewsUserSetting_MemoView_Icon{Value: &storepb.MemoViewsUserSetting_MemoView_Icon_Emoji{Emoji: "🌱"}},
+	}))
+
+	updatedTitle := "Updated title"
+	updatedFilter := `tag in ["updated"]`
+	var wg sync.WaitGroup
+	errs := make([]error, 3)
+	start := make(chan struct{})
+
+	wg.Go(func() {
+		<-start
+		_, errs[0] = ts.UpdateUserMemoView(ctx, user.ID, "work", &updatedTitle, nil, nil)
+	})
+	wg.Go(func() {
+		<-start
+		_, errs[1] = ts.UpdateUserMemoView(ctx, user.ID, "work", nil, &updatedFilter, nil)
+	})
+	wg.Go(func() {
+		<-start
+		icon := &storepb.MemoViewsUserSetting_MemoView_Icon{Value: &storepb.MemoViewsUserSetting_MemoView_Icon_Lucide{Lucide: "leaf"}}
+		_, errs[2] = ts.UpdateUserMemoView(ctx, user.ID, "work", nil, nil, &icon)
+	})
+	close(start)
+	wg.Wait()
+	for _, err := range errs {
+		require.NoError(t, err)
+	}
+
+	_, err = ts.ListUserSettings(ctx, &store.FindUserSetting{UserID: &user.ID, Key: storepb.UserSetting_MEMO_VIEWS})
+	require.NoError(t, err)
+	memoViews, err := ts.GetUserMemoViews(ctx, user.ID)
+	require.NoError(t, err)
+	require.Len(t, memoViews, 1)
+	require.Equal(t, updatedTitle, memoViews[0].GetTitle())
+	require.Equal(t, updatedFilter, memoViews[0].GetFilter())
+	require.Equal(t, "leaf", memoViews[0].GetIcon().GetLucide())
+}
+
+func TestGetUserMemoViewsReturnsCopies(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	ts := NewTestingStore(ctx, t)
+	defer ts.Close()
+	user, err := createTestingHostUser(ctx, ts)
+	require.NoError(t, err)
+
+	require.NoError(t, ts.AddUserMemoView(ctx, user.ID, &storepb.MemoViewsUserSetting_MemoView{
+		Id:     "work",
+		Title:  "Original title",
+		Filter: `tag in ["original"]`,
+		Icon:   &storepb.MemoViewsUserSetting_MemoView_Icon{Value: &storepb.MemoViewsUserSetting_MemoView_Icon_Emoji{Emoji: "🌱"}},
+	}))
+
+	firstRead, err := ts.GetUserMemoViews(ctx, user.ID)
+	require.NoError(t, err)
+	require.Len(t, firstRead, 1)
+	firstRead[0].Title = "Mutated title"
+	firstRead[0].Icon.Value = &storepb.MemoViewsUserSetting_MemoView_Icon_Lucide{Lucide: "leaf"}
+
+	secondRead, err := ts.GetUserMemoViews(ctx, user.ID)
+	require.NoError(t, err)
+	require.Len(t, secondRead, 1)
+	require.Equal(t, "Original title", secondRead[0].GetTitle())
+	require.Equal(t, "🌱", secondRead[0].GetIcon().GetEmoji())
+}
+
+func TestUserSettingMemoViewsPartialUpdate(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	ts := NewTestingStore(ctx, t)
@@ -888,23 +1290,23 @@ func TestUserSettingShortcutsPartialUpdate(t *testing.T) {
 	require.NoError(t, err)
 
 	// Initial set
-	shortcuts := &storepb.ShortcutsUserSetting{
-		Shortcuts: []*storepb.ShortcutsUserSetting_Shortcut{
+	memoViews := &storepb.MemoViewsUserSetting{
+		MemoViews: []*storepb.MemoViewsUserSetting_MemoView{
 			{Id: "s1", Title: "Note 1", Filter: "tag:1"},
 			{Id: "s2", Title: "Note 2", Filter: "tag:2"},
 		},
 	}
 	_, err = ts.UpsertUserSetting(ctx, &storepb.UserSetting{
 		UserId: user.ID,
-		Key:    storepb.UserSetting_SHORTCUTS,
-		Value:  &storepb.UserSetting_Shortcuts{Shortcuts: shortcuts},
+		Key:    storepb.UserSetting_MEMO_VIEWS,
+		Value:  &storepb.UserSetting_MemoViews{MemoViews: memoViews},
 	})
 	require.NoError(t, err)
 
 	// Update by replacing the whole list (Store Upsert replaces the value for the key)
 	// We want to verify that we can "update" a single item by sending the modified list
-	updatedShortcuts := &storepb.ShortcutsUserSetting{
-		Shortcuts: []*storepb.ShortcutsUserSetting_Shortcut{
+	updatedMemoViews := &storepb.MemoViewsUserSetting{
+		MemoViews: []*storepb.MemoViewsUserSetting_MemoView{
 			{Id: "s1", Title: "Note 1 Updated", Filter: "tag:1_updated"},
 			{Id: "s2", Title: "Note 2", Filter: "tag:2"},
 			{Id: "s3", Title: "Note 3", Filter: "tag:3"}, // Add new one
@@ -912,21 +1314,21 @@ func TestUserSettingShortcutsPartialUpdate(t *testing.T) {
 	}
 	_, err = ts.UpsertUserSetting(ctx, &storepb.UserSetting{
 		UserId: user.ID,
-		Key:    storepb.UserSetting_SHORTCUTS,
-		Value:  &storepb.UserSetting_Shortcuts{Shortcuts: updatedShortcuts},
+		Key:    storepb.UserSetting_MEMO_VIEWS,
+		Value:  &storepb.UserSetting_MemoViews{MemoViews: updatedMemoViews},
 	})
 	require.NoError(t, err)
 
 	setting, err := ts.GetUserSetting(ctx, &store.FindUserSetting{
 		UserID: &user.ID,
-		Key:    storepb.UserSetting_SHORTCUTS,
+		Key:    storepb.UserSetting_MEMO_VIEWS,
 	})
 	require.NoError(t, err)
 	require.NotNil(t, setting)
-	require.Len(t, setting.GetShortcuts().Shortcuts, 3)
+	require.Len(t, setting.GetMemoViews().MemoViews, 3)
 
 	// Verify updates
-	for _, s := range setting.GetShortcuts().Shortcuts {
+	for _, s := range setting.GetMemoViews().MemoViews {
 		if s.Id == "s1" {
 			require.Equal(t, "Note 1 Updated", s.Title)
 			require.Equal(t, "tag:1_updated", s.Filter)

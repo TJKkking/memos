@@ -8,23 +8,41 @@ import (
 	"github.com/pkg/errors"
 	"google.golang.org/protobuf/encoding/protojson"
 
-	"github.com/usememos/memos/plugin/filter"
+	"github.com/usememos/memos/filter"
 	storepb "github.com/usememos/memos/proto/gen/store"
 	"github.com/usememos/memos/store"
 )
 
 func (d *DB) CreateMemo(ctx context.Context, create *store.Memo) (*store.Memo, error) {
-	fields := []string{"`uid`", "`creator_id`", "`content`", "`visibility`", "`payload`"}
-	placeholder := []string{"?", "?", "?", "?", "?"}
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := validateSQLiteMemoCreate(ctx, tx, create); err != nil {
+		return nil, err
+	}
+	if err := insertSQLiteMemo(ctx, tx, create); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return create, nil
+}
+
+func insertSQLiteMemo(ctx context.Context, tx dbExecutor, create *store.Memo) error {
+	fields := []string{"`uid`", "`creator_id`", "`content`", "`visibility`", "`payload`", "`space_id`", "`row_status`", "`pinned`"}
+	placeholder := []string{"?", "?", "?", "?", "?", "?", "?", "?"}
 	payload := "{}"
 	if create.Payload != nil {
 		payloadBytes, err := protojson.Marshal(create.Payload)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		payload = string(payloadBytes)
 	}
-	args := []any{create.UID, create.CreatorID, create.Content, create.Visibility, payload}
+	args := []any{create.UID, create.CreatorID, create.Content, create.Visibility, payload, create.SpaceID, create.RowStatus, create.Pinned}
 
 	// Add custom timestamps if provided
 	if create.CreatedTs != 0 {
@@ -39,27 +57,76 @@ func (d *DB) CreateMemo(ctx context.Context, create *store.Memo) (*store.Memo, e
 	}
 
 	stmt := "INSERT INTO `memo` (" + strings.Join(fields, ", ") + ") VALUES (" + strings.Join(placeholder, ", ") + ") RETURNING `id`, `created_ts`, `updated_ts`, `row_status`"
-	if err := d.db.QueryRowContext(ctx, stmt, args...).Scan(
+	if err := tx.QueryRowContext(ctx, stmt, args...).Scan(
 		&create.ID,
 		&create.CreatedTs,
 		&create.UpdatedTs,
 		&create.RowStatus,
 	); err != nil {
-		return nil, err
+		return err
 	}
-
-	return create, nil
+	return nil
 }
 
-func (d *DB) ListMemos(ctx context.Context, find *store.FindMemo) ([]*store.Memo, error) {
+func validateSQLiteMemoCreate(ctx context.Context, tx dbExecutor, create *store.Memo) error {
+	actor, err := readSQLiteMemoActor(ctx, tx, create.CreatorID)
+	if err != nil {
+		return err
+	}
+	if !actor.Active {
+		return store.ErrMemoSpaceMembershipRequired
+	}
+	if create.SpaceID == nil {
+		return nil
+	}
+	if !actor.Admin {
+		return validateSQLiteMemoSpaceMember(ctx, tx, *create.SpaceID, create.CreatorID)
+	}
+	// An instance administrator places memos without membership; the target
+	// Space must still exist.
+	exists, err := sqliteSpaceExists(ctx, tx, *create.SpaceID)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return store.ErrMemoSpaceNotWritable
+	}
+	return nil
+}
+
+func validateSQLiteMemoSpaceMember(ctx context.Context, tx dbExecutor, spaceID, userID int32) error {
+	exists, err := sqliteSpaceExists(ctx, tx, spaceID)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return store.ErrMemoSpaceNotWritable
+	}
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM space_member sm JOIN user u ON u.id = sm.user_id
+		WHERE sm.space_id = ? AND sm.user_id = ? AND sm.status = 'ACTIVE'
+			AND sm.role IN ('ADMIN', 'USER') AND u.row_status = 'NORMAL')`, spaceID, userID).Scan(&exists)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return store.ErrMemoSpaceMembershipRequired
+	}
+	return nil
+}
+
+// memoWhere returns the conditions, joined with AND, and their arguments that
+// select the memos find describes. The conditions may refer to the memo_creator
+// and memo_space joins.
+func memoWhere(ctx context.Context, find *store.FindMemo) ([]string, []any, error) {
 	where, args := []string{"1 = 1"}, []any{}
 
 	engine, err := filter.DefaultEngine()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := filter.AppendConditions(ctx, engine, find.Filters, filter.DialectSQLite, &where, &args); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if v := find.ID; v != nil {
 		where, args = append(where, "`memo`.`id` = ?"), append(args, *v)
@@ -76,6 +143,9 @@ func (d *DB) ListMemos(ctx context.Context, find *store.FindMemo) ([]*store.Memo
 	}
 	if v := find.UID; v != nil {
 		where, args = append(where, "`memo`.`uid` = ?"), append(args, *v)
+	}
+	if v := find.AfterID; v != nil {
+		where, args = append(where, "`memo`.`id` > ?"), append(args, *v)
 	}
 	if len(find.UIDList) > 0 {
 		placeholders := make([]string, 0, len(find.UIDList))
@@ -101,8 +171,30 @@ func (d *DB) ListMemos(ctx context.Context, find *store.FindMemo) ([]*store.Memo
 		}
 		where = append(where, fmt.Sprintf("`memo`.`visibility` IN (%s)", strings.Join(placeholder, ",")))
 	}
+	if v := find.CommentContextMemoID; v != nil {
+		where, args = append(where, `EXISTS (
+			SELECT 1 FROM memo_relation AS comment_context
+			WHERE comment_context.memo_id = memo.id
+				AND comment_context.related_memo_id = ?
+				AND comment_context.type = 'COMMENT'
+		)`), append(args, *v)
+	}
+	if access := find.Access; access != nil {
+		where = append(where, sqliteMemoAccessPredicate(access, "`memo`", "`access_member`", &args))
+	}
 	if find.ExcludeComments {
-		where = append(where, "`parent_uid` IS NULL")
+		where = append(where, `NOT EXISTS (
+			SELECT 1 FROM memo_relation AS comment_relation
+			WHERE comment_relation.memo_id = memo.id AND comment_relation.type = 'COMMENT'
+		)`)
+	}
+	return where, args, nil
+}
+
+func (d *DB) ListMemos(ctx context.Context, find *store.FindMemo) ([]*store.Memo, error) {
+	where, args, err := memoWhere(ctx, find)
+	if err != nil {
+		return nil, err
 	}
 
 	order := "DESC"
@@ -120,6 +212,9 @@ func (d *DB) ListMemos(ctx context.Context, find *store.FindMemo) ([]*store.Memo
 	}
 	// Add id as final tie-breaker
 	orderBy = append(orderBy, "`id` DESC")
+	if find.OrderByID {
+		orderBy = []string{"`id` ASC"}
+	}
 	fields := []string{
 		"`memo`.`id` AS `id`",
 		"`memo`.`uid` AS `uid`",
@@ -130,16 +225,20 @@ func (d *DB) ListMemos(ctx context.Context, find *store.FindMemo) ([]*store.Memo
 		"`memo`.`visibility` AS `visibility`",
 		"`memo`.`pinned` AS `pinned`",
 		"`memo`.`payload` AS `payload`",
-		"CASE WHEN `parent_memo`.`uid` IS NOT NULL THEN `parent_memo`.`uid` ELSE NULL END AS `parent_uid`",
+		"`memo`.`space_id` AS `space_id`",
+		`(SELECT parent_memo.uid
+			FROM memo_relation AS parent_relation
+			JOIN memo AS parent_memo ON parent_memo.id = parent_relation.related_memo_id
+			WHERE parent_relation.memo_id = memo.id AND parent_relation.type = 'COMMENT'
+			ORDER BY parent_memo.id LIMIT 1) AS parent_uid`,
 	}
 	if !find.ExcludeContent {
 		fields = append(fields, "`memo`.`content` AS `content`")
 	}
 
-	query := "SELECT " + strings.Join(fields, ", ") + "FROM `memo` " +
+	query := "SELECT " + strings.Join(fields, ", ") + " FROM `memo` " +
 		"LEFT JOIN `user` AS `memo_creator` ON `memo`.`creator_id` = `memo_creator`.`id` " +
-		"LEFT JOIN `memo_relation` ON `memo`.`id` = `memo_relation`.`memo_id` AND `memo_relation`.`type` = \"COMMENT\" " +
-		"LEFT JOIN `memo` AS `parent_memo` ON `memo_relation`.`related_memo_id` = `parent_memo`.`id` " +
+		"LEFT JOIN `space` AS `memo_space` ON `memo`.`space_id` = `memo_space`.`id` " +
 		"WHERE " + strings.Join(where, " AND ") + " " +
 		"ORDER BY " + strings.Join(orderBy, ", ")
 	if find.Limit != nil {
@@ -169,6 +268,7 @@ func (d *DB) ListMemos(ctx context.Context, find *store.FindMemo) ([]*store.Memo
 			&memo.Visibility,
 			&memo.Pinned,
 			&payloadBytes,
+			&memo.SpaceID,
 			&memo.ParentUID,
 		}
 		if !find.ExcludeContent {
@@ -192,57 +292,100 @@ func (d *DB) ListMemos(ctx context.Context, find *store.FindMemo) ([]*store.Memo
 	return list, nil
 }
 
-func (d *DB) UpdateMemo(ctx context.Context, update *store.UpdateMemo) error {
-	set, args := []string{}, []any{}
-	if v := update.UID; v != nil {
-		set, args = append(set, "`uid` = ?"), append(args, *v)
+// CountUserMemos counts the memos a user created, comments included, in every
+// row status and Space.
+func (d *DB) CountUserMemos(ctx context.Context, creatorID int32) (int64, error) {
+	stmt := `SELECT COUNT(*) FROM memo WHERE creator_id = ?`
+	var count int64
+	if err := d.db.QueryRowContext(ctx, stmt, creatorID).Scan(&count); err != nil {
+		return 0, errors.Wrap(err, "failed to count user memos")
 	}
-	if v := update.CreatedTs; v != nil {
-		set, args = append(set, "`created_ts` = ?"), append(args, *v)
-	}
-	if v := update.UpdatedTs; v != nil {
-		set, args = append(set, "`updated_ts` = ?"), append(args, *v)
-	}
-	if v := update.RowStatus; v != nil {
-		set, args = append(set, "`row_status` = ?"), append(args, *v)
-	}
-	if v := update.Content; v != nil {
-		set, args = append(set, "`content` = ?"), append(args, *v)
-	}
-	if v := update.Visibility; v != nil {
-		set, args = append(set, "`visibility` = ?"), append(args, *v)
-	}
-	if v := update.Pinned; v != nil {
-		set, args = append(set, "`pinned` = ?"), append(args, *v)
-	}
-	if v := update.Payload; v != nil {
-		payloadBytes, err := protojson.Marshal(v)
-		if err != nil {
-			return err
-		}
-		set, args = append(set, "`payload` = ?"), append(args, string(payloadBytes))
-	}
-	if len(set) == 0 {
-		return nil
-	}
-	args = append(args, update.ID)
+	return count, nil
+}
 
-	stmt := "UPDATE `memo` SET " + strings.Join(set, ", ") + " WHERE `id` = ?"
-	if _, err := d.db.ExecContext(ctx, stmt, args...); err != nil {
+// ListMemoIDs lists, in ascending order, the ID of every memo find describes.
+func (d *DB) ListMemoIDs(ctx context.Context, find *store.FindMemo) ([]int32, error) {
+	where, args, err := memoWhere(ctx, find)
+	if err != nil {
+		return nil, err
+	}
+	query := "SELECT `memo`.`id` FROM `memo` " +
+		"LEFT JOIN `user` AS `memo_creator` ON `memo`.`creator_id` = `memo_creator`.`id` " +
+		"LEFT JOIN `space` AS `memo_space` ON `memo`.`space_id` = `memo_space`.`id` " +
+		"WHERE " + strings.Join(where, " AND ") + " ORDER BY `memo`.`id`"
+	rows, err := d.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to list memo IDs")
+	}
+	defer rows.Close()
+
+	ids := []int32{}
+	for rows.Next() {
+		var id int32
+		if err := rows.Scan(&id); err != nil {
+			return nil, errors.Wrap(err, "failed to scan memo ID")
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, errors.Wrap(err, "failed to list memo IDs")
+	}
+	return ids, nil
+}
+
+func (d *DB) UpdateMemo(ctx context.Context, update *store.UpdateMemo) error {
+	if update.Policy == nil {
+		return applyMemoUpdate(ctx, d.db, update)
+	}
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
 		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := validateSQLiteMemoWritePolicy(ctx, tx, update.ID, update.Policy, update); err != nil {
+		return err
+	}
+	if err := applyMemoUpdate(ctx, tx, update); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (d *DB) DeleteMemo(ctx context.Context, delete *store.DeleteMemo) error {
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return errors.Wrap(err, "failed to start memo delete transaction")
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	if _, err := tx.ExecContext(ctx, "DELETE FROM `memo` WHERE `id` = ?", delete.ID); err != nil {
+		return errors.Wrap(err, "failed to delete memo")
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM `reaction` WHERE `memo_id` = ?", delete.ID); err != nil {
+		return errors.Wrap(err, "failed to delete memo reactions")
+	}
+	if err := tx.Commit(); err != nil {
+		return errors.Wrap(err, "failed to commit memo delete transaction")
 	}
 	return nil
 }
 
-func (d *DB) DeleteMemo(ctx context.Context, delete *store.DeleteMemo) error {
-	where, args := []string{"`id` = ?"}, []any{delete.ID}
-	stmt := "DELETE FROM `memo` WHERE " + strings.Join(where, " AND ")
-	result, err := d.db.ExecContext(ctx, stmt, args...)
+const memoDerivedPayloadAssignment = "`payload` = JSON_SET(COALESCE(NULLIF(`payload`, ''), '{}'), '$.tags', JSON(?), '$.property', JSON(?))"
+
+// RefreshMemoDerivedPayload sets the payload's tags and property while the
+// content is unchanged; JSON_SET keeps every other payload key.
+func (d *DB) RefreshMemoDerivedPayload(ctx context.Context, refresh *store.RefreshMemoDerivedPayload) error {
+	tags, property, err := refresh.JSON()
 	if err != nil {
 		return err
 	}
-	if _, err := result.RowsAffected(); err != nil {
-		return err
+	if _, err := d.db.ExecContext(ctx,
+		"UPDATE `memo` SET "+memoDerivedPayloadAssignment+" WHERE `id` = ? AND `content` = ?",
+		tags, property, refresh.ID, refresh.Content,
+	); err != nil {
+		return errors.Wrap(err, "failed to refresh memo payload")
 	}
 	return nil
 }

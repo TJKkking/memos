@@ -2,13 +2,15 @@ import { timestampDate } from "@bufbuild/protobuf/wkt";
 import { Code, ConnectError, createClient, type Interceptor } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-web";
 import { getAccessToken, hasStoredToken, isTokenExpired, REQUEST_TOKEN_EXPIRY_BUFFER_MS, setAccessToken } from "./auth-state";
-import { AttachmentService } from "./types/proto/api/v1/attachment_service_pb";
-import { AuthService } from "./types/proto/api/v1/auth_service_pb";
-import { IdentityProviderService } from "./types/proto/api/v1/idp_service_pb";
-import { InstanceService } from "./types/proto/api/v1/instance_service_pb";
-import { MemoService } from "./types/proto/api/v1/memo_service_pb";
-import { ShortcutService } from "./types/proto/api/v1/shortcut_service_pb";
-import { UserService } from "./types/proto/api/v1/user_service_pb";
+import { reachabilityFetch } from "./lib/offline/reachability";
+import { AIService } from "./types/proto/api/ai_service_pb";
+import { AttachmentService } from "./types/proto/api/attachment_service_pb";
+import { AuthService } from "./types/proto/api/auth_service_pb";
+import { IdentityProviderService } from "./types/proto/api/idp_service_pb";
+import { InstanceService } from "./types/proto/api/instance_service_pb";
+import { MemoService } from "./types/proto/api/memo_service_pb";
+import { SpaceService } from "./types/proto/api/space_service_pb";
+import { UserService } from "./types/proto/api/user_service_pb";
 import { redirectOnAuthFailure } from "./utils/auth-redirect";
 
 interface RequestWithHeader {
@@ -53,8 +55,9 @@ const tokenRefreshManager = createTokenRefreshManager();
 // Token Refresh
 // ============================================================================
 
+// Every API call reports whether the server answered, which is how the app knows it is offline.
 const fetchWithCredentials: typeof globalThis.fetch = (input, init) => {
-  return globalThis.fetch(input, {
+  return reachabilityFetch(input, {
     ...init,
     credentials: "include",
   });
@@ -77,7 +80,7 @@ async function doRefreshAccessToken(): Promise<void> {
     throw new ConnectError("Refresh token response missing access token", Code.Internal);
   }
 
-  const expiresAt = response.expiresAt ? timestampDate(response.expiresAt) : undefined;
+  const expiresAt = response.accessTokenExpireTime ? timestampDate(response.accessTokenExpireTime) : undefined;
   setAccessToken(response.accessToken, expiresAt);
 }
 
@@ -120,7 +123,7 @@ async function refreshAndGetAccessToken(): Promise<string> {
   return token;
 }
 
-async function getRequestToken(): Promise<string | null> {
+export async function getRequestToken(): Promise<string | null> {
   let token = getAccessToken();
   if (!token) {
     if (!hasStoredToken()) return null;
@@ -170,7 +173,11 @@ const authInterceptor: Interceptor = (next) => async (req) => {
       req.header.set(RETRY_HEADER, RETRY_HEADER_VALUE);
       return await next(req);
     } catch (refreshError) {
-      redirectOnAuthFailure();
+      // Only a refusal ends the session: the refresh, or the request repeated with the new
+      // token, was answered Unauthenticated. No answer, a server error, or any other error
+      // of the repeated request says nothing about the session, and signing the user out
+      // for it would discard a session that still works.
+      if (refreshError instanceof ConnectError && refreshError.code === Code.Unauthenticated) redirectOnAuthFailure();
       throw refreshError;
     }
   }
@@ -195,7 +202,8 @@ export const userServiceClient = createClient(UserService, transport);
 // Content service clients
 export const memoServiceClient = createClient(MemoService, transport);
 export const attachmentServiceClient = createClient(AttachmentService, transport);
-export const shortcutServiceClient = createClient(ShortcutService, transport);
+export const aiServiceClient = createClient(AIService, transport);
+export const spaceServiceClient = createClient(SpaceService, transport);
 
 // Configuration service clients
 export const identityProviderServiceClient = createClient(IdentityProviderService, transport);

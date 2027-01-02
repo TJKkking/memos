@@ -2,9 +2,11 @@ package store
 
 import (
 	"context"
+	"time"
 
 	"github.com/pkg/errors"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	storepb "github.com/usememos/memos/proto/gen/store"
@@ -17,6 +19,11 @@ type UserSetting struct {
 }
 
 type FindUserSetting struct {
+	UserID *int32
+	Key    storepb.UserSetting_Key
+}
+
+type DeleteUserSetting struct {
 	UserID *int32
 	Key    storepb.UserSetting_Key
 }
@@ -51,8 +58,8 @@ func (s *Store) UpsertUserSetting(ctx context.Context, upsert *storepb.UserSetti
 	if userSetting == nil {
 		return nil, errors.New("unexpected nil user setting")
 	}
-	s.userSettingCache.Set(ctx, getUserSettingCacheKey(userSetting.UserId, userSetting.Key.String()), userSetting)
-	return userSetting, nil
+	s.cacheUserSetting(ctx, userSetting)
+	return proto.CloneOf(userSetting), nil
 }
 
 func (s *Store) ListUserSettings(ctx context.Context, find *FindUserSetting) ([]*storepb.UserSetting, error) {
@@ -70,8 +77,8 @@ func (s *Store) ListUserSettings(ctx context.Context, find *FindUserSetting) ([]
 		if userSetting == nil {
 			continue
 		}
-		s.userSettingCache.Set(ctx, getUserSettingCacheKey(userSetting.UserId, userSetting.Key.String()), userSetting)
-		userSettings = append(userSettings, userSetting)
+		s.cacheUserSetting(ctx, userSetting)
+		userSettings = append(userSettings, proto.CloneOf(userSetting))
 	}
 	return userSettings, nil
 }
@@ -81,7 +88,7 @@ func (s *Store) GetUserSetting(ctx context.Context, find *FindUserSetting) (*sto
 		if cache, ok := s.userSettingCache.Get(ctx, getUserSettingCacheKey(*find.UserID, find.Key.String())); ok {
 			userSetting, ok := cache.(*storepb.UserSetting)
 			if ok {
-				return userSetting, nil
+				return proto.CloneOf(userSetting), nil
 			}
 		}
 	}
@@ -98,24 +105,49 @@ func (s *Store) GetUserSetting(ctx context.Context, find *FindUserSetting) (*sto
 	}
 
 	userSetting := list[0]
-	s.userSettingCache.Set(ctx, getUserSettingCacheKey(userSetting.UserId, userSetting.Key.String()), userSetting)
-	return userSetting, nil
+	s.cacheUserSetting(ctx, userSetting)
+	return proto.CloneOf(userSetting), nil
 }
 
-// GetUserByPATHash finds a user by PAT hash.
+func (s *Store) cacheUserSetting(ctx context.Context, userSetting *storepb.UserSetting) {
+	s.userSettingCache.Set(ctx, getUserSettingCacheKey(userSetting.UserId, userSetting.Key.String()), proto.CloneOf(userSetting))
+}
+
+func (s *Store) DeleteUserSettings(ctx context.Context, delete *DeleteUserSetting) error {
+	existing, err := s.ListUserSettings(ctx, &FindUserSetting{
+		UserID: delete.UserID,
+		Key:    delete.Key,
+	})
+	if err != nil {
+		return err
+	}
+	if err := s.driver.DeleteUserSettings(ctx, delete); err != nil {
+		return err
+	}
+	for _, setting := range existing {
+		s.userSettingCache.Delete(ctx, getUserSettingCacheKey(setting.UserId, setting.Key.String()))
+	}
+	return nil
+}
+
+// GetUserByPATHash finds the user owning the personal access token with the
+// given hash. It returns (nil, nil) when no token matches or its user no longer
+// exists, and an error only when the lookup itself fails.
 func (s *Store) GetUserByPATHash(ctx context.Context, tokenHash string) (*PATQueryResult, error) {
 	result, err := s.driver.GetUserByPATHash(ctx, tokenHash)
 	if err != nil {
 		return nil, err
 	}
+	if result == nil {
+		return nil, nil
+	}
 
-	// Fetch user info
 	user, err := s.GetUser(ctx, &FindUser{ID: &result.UserID})
 	if err != nil {
 		return nil, err
 	}
 	if user == nil {
-		return nil, errors.New("user not found for PAT")
+		return nil, nil
 	}
 	result.User = user
 
@@ -139,12 +171,18 @@ func (s *Store) GetUserRefreshTokens(ctx context.Context, userID int32) ([]*stor
 
 // AddUserRefreshToken adds a new refresh token for the user.
 func (s *Store) AddUserRefreshToken(ctx context.Context, userID int32, token *storepb.RefreshTokensUserSetting_RefreshToken) error {
+	s.refreshTokenMu.Lock()
+	defer s.refreshTokenMu.Unlock()
+
 	tokens, err := s.GetUserRefreshTokens(ctx, userID)
 	if err != nil {
 		return err
 	}
 
-	tokens = append(tokens, token)
+	// Expired tokens can never authenticate again; drop them here so the
+	// list is bounded by the tokens issued within one lifetime rather than
+	// by every sign-in the account ever made.
+	tokens = append(pruneExpiredRefreshTokens(tokens, time.Now()), token)
 
 	_, err = s.UpsertUserSetting(ctx, &storepb.UserSetting{
 		UserId: userID,
@@ -158,8 +196,48 @@ func (s *Store) AddUserRefreshToken(ctx context.Context, userID int32, token *st
 	return err
 }
 
+func pruneExpiredRefreshTokens(tokens []*storepb.RefreshTokensUserSetting_RefreshToken, now time.Time) []*storepb.RefreshTokensUserSetting_RefreshToken {
+	live := make([]*storepb.RefreshTokensUserSetting_RefreshToken, 0, len(tokens))
+	for _, token := range tokens {
+		if token == nil || (token.ExpiresAt != nil && token.ExpiresAt.AsTime().Before(now)) {
+			continue
+		}
+		live = append(live, token)
+	}
+	return live
+}
+
+// RemoveUserRefreshTokensExcept revokes every refresh token of the user other
+// than keepTokenID. An empty keepTokenID revokes all of them.
+func (s *Store) RemoveUserRefreshTokensExcept(ctx context.Context, userID int32, keepTokenID string) error {
+	s.refreshTokenMu.Lock()
+	defer s.refreshTokenMu.Unlock()
+
+	existingTokens, err := s.GetUserRefreshTokens(ctx, userID)
+	if err != nil {
+		return err
+	}
+	kept := make([]*storepb.RefreshTokensUserSetting_RefreshToken, 0, 1)
+	for _, token := range existingTokens {
+		if keepTokenID != "" && token.TokenId == keepTokenID {
+			kept = append(kept, token)
+		}
+	}
+	_, err = s.UpsertUserSetting(ctx, &storepb.UserSetting{
+		UserId: userID,
+		Key:    storepb.UserSetting_REFRESH_TOKENS,
+		Value: &storepb.UserSetting_RefreshTokens{
+			RefreshTokens: &storepb.RefreshTokensUserSetting{RefreshTokens: kept},
+		},
+	})
+	return err
+}
+
 // RemoveUserRefreshToken removes a refresh token from the user.
 func (s *Store) RemoveUserRefreshToken(ctx context.Context, userID int32, tokenID string) error {
+	s.refreshTokenMu.Lock()
+	defer s.refreshTokenMu.Unlock()
+
 	existingTokens, err := s.GetUserRefreshTokens(ctx, userID)
 	if err != nil {
 		return err
@@ -215,19 +293,24 @@ func (s *Store) GetUserPersonalAccessTokens(ctx context.Context, userID int32) (
 
 // AddUserPersonalAccessToken adds a new PAT for the user.
 func (s *Store) AddUserPersonalAccessToken(ctx context.Context, userID int32, token *storepb.PersonalAccessTokensUserSetting_PersonalAccessToken) error {
+	s.patMu.Lock()
+	defer s.patMu.Unlock()
+
 	tokens, err := s.GetUserPersonalAccessTokens(ctx, userID)
 	if err != nil {
 		return err
 	}
 
-	tokens = append(tokens, token)
+	updated := make([]*storepb.PersonalAccessTokensUserSetting_PersonalAccessToken, 0, len(tokens)+1)
+	updated = append(updated, tokens...)
+	updated = append(updated, token)
 
 	_, err = s.UpsertUserSetting(ctx, &storepb.UserSetting{
 		UserId: userID,
 		Key:    storepb.UserSetting_PERSONAL_ACCESS_TOKENS,
 		Value: &storepb.UserSetting_PersonalAccessTokens{
 			PersonalAccessTokens: &storepb.PersonalAccessTokensUserSetting{
-				Tokens: tokens,
+				Tokens: updated,
 			},
 		},
 	})
@@ -236,6 +319,9 @@ func (s *Store) AddUserPersonalAccessToken(ctx context.Context, userID int32, to
 
 // RemoveUserPersonalAccessToken removes a PAT from the user.
 func (s *Store) RemoveUserPersonalAccessToken(ctx context.Context, userID int32, tokenID string) error {
+	s.patMu.Lock()
+	defer s.patMu.Unlock()
+
 	existingTokens, err := s.GetUserPersonalAccessTokens(ctx, userID)
 	if err != nil {
 		return err
@@ -262,28 +348,45 @@ func (s *Store) RemoveUserPersonalAccessToken(ctx context.Context, userID int32,
 
 // UpdatePATLastUsed updates the last_used_at timestamp of a PAT.
 func (s *Store) UpdatePATLastUsed(ctx context.Context, userID int32, tokenID string, lastUsed *timestamppb.Timestamp) error {
+	s.patMu.Lock()
+	defer s.patMu.Unlock()
+
 	tokens, err := s.GetUserPersonalAccessTokens(ctx, userID)
 	if err != nil {
 		return err
 	}
 
-	for _, token := range tokens {
+	for i, token := range tokens {
 		if token.TokenId == tokenID {
-			token.LastUsedAt = lastUsed
-			break
+			// Concurrent requests can finish out of order. Never let an older usage
+			// timestamp overwrite a newer one.
+			if lastUsed != nil && token.LastUsedAt != nil && !token.LastUsedAt.AsTime().Before(lastUsed.AsTime()) {
+				return nil
+			}
+
+			updatedToken, ok := proto.Clone(token).(*storepb.PersonalAccessTokensUserSetting_PersonalAccessToken)
+			if !ok {
+				return errors.Errorf("failed to clone personal access token")
+			}
+			updatedToken.LastUsedAt = lastUsed
+			updatedTokens := make([]*storepb.PersonalAccessTokensUserSetting_PersonalAccessToken, len(tokens))
+			copy(updatedTokens, tokens)
+			updatedTokens[i] = updatedToken
+
+			_, err = s.UpsertUserSetting(ctx, &storepb.UserSetting{
+				UserId: userID,
+				Key:    storepb.UserSetting_PERSONAL_ACCESS_TOKENS,
+				Value: &storepb.UserSetting_PersonalAccessTokens{
+					PersonalAccessTokens: &storepb.PersonalAccessTokensUserSetting{
+						Tokens: updatedTokens,
+					},
+				},
+			})
+			return err
 		}
 	}
 
-	_, err = s.UpsertUserSetting(ctx, &storepb.UserSetting{
-		UserId: userID,
-		Key:    storepb.UserSetting_PERSONAL_ACCESS_TOKENS,
-		Value: &storepb.UserSetting_PersonalAccessTokens{
-			PersonalAccessTokens: &storepb.PersonalAccessTokensUserSetting{
-				Tokens: tokens,
-			},
-		},
-	})
-	return err
+	return nil
 }
 
 // GetUserWebhooks returns the webhooks of the user.
@@ -299,23 +402,30 @@ func (s *Store) GetUserWebhooks(ctx context.Context, userID int32) ([]*storepb.W
 		return []*storepb.WebhooksUserSetting_Webhook{}, nil
 	}
 
-	webhooksUserSetting := userSetting.GetWebhooks()
-	return webhooksUserSetting.Webhooks, nil
+	webhooks := userSetting.GetWebhooks().GetWebhooks()
+	clonedWebhooks := make([]*storepb.WebhooksUserSetting_Webhook, len(webhooks))
+	for i, webhook := range webhooks {
+		clonedWebhooks[i] = proto.CloneOf(webhook)
+	}
+	return clonedWebhooks, nil
 }
 
 // AddUserWebhook adds a new webhook for the user.
 func (s *Store) AddUserWebhook(ctx context.Context, userID int32, webhook *storepb.WebhooksUserSetting_Webhook) error {
+	s.webhookMu.Lock()
+	defer s.webhookMu.Unlock()
+
 	existingWebhooks, err := s.GetUserWebhooks(ctx, userID)
 	if err != nil {
 		return err
 	}
 
 	// Check if webhook already exists, update if it does
-	var updatedWebhooks []*storepb.WebhooksUserSetting_Webhook
+	updatedWebhooks := make([]*storepb.WebhooksUserSetting_Webhook, 0, len(existingWebhooks)+1)
 	webhookExists := false
 	for _, existing := range existingWebhooks {
 		if existing.Id == webhook.Id {
-			updatedWebhooks = append(updatedWebhooks, webhook)
+			updatedWebhooks = append(updatedWebhooks, proto.CloneOf(webhook))
 			webhookExists = true
 		} else {
 			updatedWebhooks = append(updatedWebhooks, existing)
@@ -324,7 +434,7 @@ func (s *Store) AddUserWebhook(ctx context.Context, userID int32, webhook *store
 
 	// If webhook doesn't exist, add it
 	if !webhookExists {
-		updatedWebhooks = append(updatedWebhooks, webhook)
+		updatedWebhooks = append(updatedWebhooks, proto.CloneOf(webhook))
 	}
 
 	_, err = s.UpsertUserSetting(ctx, &storepb.UserSetting{
@@ -342,6 +452,9 @@ func (s *Store) AddUserWebhook(ctx context.Context, userID int32, webhook *store
 
 // RemoveUserWebhook removes the webhook of the user.
 func (s *Store) RemoveUserWebhook(ctx context.Context, userID int32, webhookID string) error {
+	s.webhookMu.Lock()
+	defer s.webhookMu.Unlock()
+
 	oldWebhooks, err := s.GetUserWebhooks(ctx, userID)
 	if err != nil {
 		return err
@@ -369,14 +482,19 @@ func (s *Store) RemoveUserWebhook(ctx context.Context, userID int32, webhookID s
 
 // UpdateUserWebhook updates an existing webhook for the user.
 func (s *Store) UpdateUserWebhook(ctx context.Context, userID int32, webhook *storepb.WebhooksUserSetting_Webhook) error {
+	s.webhookMu.Lock()
+	defer s.webhookMu.Unlock()
+
 	webhooks, err := s.GetUserWebhooks(ctx, userID)
 	if err != nil {
 		return err
 	}
 
-	for i, existing := range webhooks {
+	updatedWebhooks := make([]*storepb.WebhooksUserSetting_Webhook, len(webhooks))
+	copy(updatedWebhooks, webhooks)
+	for i, existing := range updatedWebhooks {
 		if existing.Id == webhook.Id {
-			webhooks[i] = webhook
+			updatedWebhooks[i] = proto.CloneOf(webhook)
 			break
 		}
 	}
@@ -386,12 +504,187 @@ func (s *Store) UpdateUserWebhook(ctx context.Context, userID int32, webhook *st
 		Key:    storepb.UserSetting_WEBHOOKS,
 		Value: &storepb.UserSetting_Webhooks{
 			Webhooks: &storepb.WebhooksUserSetting{
-				Webhooks: webhooks,
+				Webhooks: updatedWebhooks,
 			},
 		},
 	})
 
 	return err
+}
+
+// GetUserMemoViews returns the memo views of the user.
+func (s *Store) GetUserMemoViews(ctx context.Context, userID int32) ([]*storepb.MemoViewsUserSetting_MemoView, error) {
+	userSetting, err := s.GetUserSetting(ctx, &FindUserSetting{
+		UserID: &userID,
+		Key:    storepb.UserSetting_MEMO_VIEWS,
+	})
+	if err != nil {
+		return nil, errors.Wrap(err, "get memo views user setting")
+	}
+	if userSetting == nil {
+		return []*storepb.MemoViewsUserSetting_MemoView{}, nil
+	}
+
+	memoViews := userSetting.GetMemoViews().GetMemoViews()
+	clonedMemoViews := make([]*storepb.MemoViewsUserSetting_MemoView, len(memoViews))
+	for i, memoView := range memoViews {
+		if memoView != nil {
+			clonedMemoView, ok := proto.Clone(memoView).(*storepb.MemoViewsUserSetting_MemoView)
+			if !ok {
+				return nil, errors.New("failed to clone memo view")
+			}
+			clonedMemoViews[i] = clonedMemoView
+		}
+	}
+	return clonedMemoViews, nil
+}
+
+// AddUserMemoView appends a new memo view for the user.
+func (s *Store) AddUserMemoView(ctx context.Context, userID int32, memoView *storepb.MemoViewsUserSetting_MemoView) error {
+	s.memoViewMu.Lock()
+	defer s.memoViewMu.Unlock()
+
+	existing, err := s.GetUserMemoViews(ctx, userID)
+	if err != nil {
+		return errors.Wrap(err, "get existing memo views")
+	}
+
+	// Build a fresh slice so the cached setting is never mutated in place.
+	memoViews := make([]*storepb.MemoViewsUserSetting_MemoView, 0, len(existing)+1)
+	memoViews = append(memoViews, existing...)
+	memoViews = append(memoViews, memoView)
+
+	if err := s.upsertUserMemoViews(ctx, userID, memoViews); err != nil {
+		return errors.Wrap(err, "add memo view")
+	}
+	return nil
+}
+
+// UpdateUserMemoView applies the non-nil field updates to the memo view carrying the same ID.
+// A non-nil icon update containing nil resets the icon.
+// It returns nil when no matching memo view is found.
+func (s *Store) UpdateUserMemoView(
+	ctx context.Context,
+	userID int32,
+	memoViewID string,
+	title *string,
+	filter *string,
+	icon **storepb.MemoViewsUserSetting_MemoView_Icon,
+) (*storepb.MemoViewsUserSetting_MemoView, error) {
+	s.memoViewMu.Lock()
+	defer s.memoViewMu.Unlock()
+
+	existing, err := s.GetUserMemoViews(ctx, userID)
+	if err != nil {
+		return nil, errors.Wrap(err, "get existing memo views")
+	}
+
+	var updatedMemoView *storepb.MemoViewsUserSetting_MemoView
+	memoViews := make([]*storepb.MemoViewsUserSetting_MemoView, 0, len(existing))
+	for _, item := range existing {
+		if item.GetId() != memoViewID {
+			memoViews = append(memoViews, item)
+			continue
+		}
+
+		updatedMemoView = proto.CloneOf(item)
+		if title != nil {
+			updatedMemoView.Title = *title
+		}
+		if filter != nil {
+			updatedMemoView.Filter = *filter
+		}
+		if icon != nil {
+			updatedMemoView.Icon = proto.CloneOf(*icon)
+		}
+		memoViews = append(memoViews, updatedMemoView)
+	}
+	if updatedMemoView == nil {
+		return nil, nil
+	}
+
+	if err := s.upsertUserMemoViews(ctx, userID, memoViews); err != nil {
+		return nil, errors.Wrap(err, "update memo view")
+	}
+	return updatedMemoView, nil
+}
+
+// RemoveUserMemoView removes the memo view of the user.
+// It reports whether a matching memo view was found.
+func (s *Store) RemoveUserMemoView(ctx context.Context, userID int32, memoViewID string) (bool, error) {
+	s.memoViewMu.Lock()
+	defer s.memoViewMu.Unlock()
+
+	existing, err := s.GetUserMemoViews(ctx, userID)
+	if err != nil {
+		return false, errors.Wrap(err, "get existing memo views")
+	}
+
+	found := false
+	memoViews := make([]*storepb.MemoViewsUserSetting_MemoView, 0, len(existing))
+	for _, item := range existing {
+		if item.GetId() == memoViewID {
+			found = true
+			continue
+		}
+		memoViews = append(memoViews, item)
+	}
+	if !found {
+		return false, nil
+	}
+
+	if err := s.upsertUserMemoViews(ctx, userID, memoViews); err != nil {
+		return false, errors.Wrap(err, "remove memo view")
+	}
+	return true, nil
+}
+
+// ReorderUserMemoViews stores the user's memo views in the order of memoViewIDs.
+// It reports false and writes nothing unless memoViewIDs names each of the user's memo views exactly once.
+func (s *Store) ReorderUserMemoViews(ctx context.Context, userID int32, memoViewIDs []string) ([]*storepb.MemoViewsUserSetting_MemoView, bool, error) {
+	s.memoViewMu.Lock()
+	defer s.memoViewMu.Unlock()
+
+	existing, err := s.GetUserMemoViews(ctx, userID)
+	if err != nil {
+		return nil, false, errors.Wrap(err, "get existing memo views")
+	}
+	if len(memoViewIDs) != len(existing) {
+		return nil, false, nil
+	}
+
+	remaining := make(map[string]*storepb.MemoViewsUserSetting_MemoView, len(existing))
+	for _, item := range existing {
+		remaining[item.GetId()] = item
+	}
+	memoViews := make([]*storepb.MemoViewsUserSetting_MemoView, 0, len(existing))
+	for _, id := range memoViewIDs {
+		item, ok := remaining[id]
+		if !ok {
+			return nil, false, nil
+		}
+		// A repeated ID finds nothing the second time.
+		delete(remaining, id)
+		memoViews = append(memoViews, item)
+	}
+
+	if err := s.upsertUserMemoViews(ctx, userID, memoViews); err != nil {
+		return nil, false, errors.Wrap(err, "reorder memo views")
+	}
+	return memoViews, true, nil
+}
+
+func (s *Store) upsertUserMemoViews(ctx context.Context, userID int32, memoViews []*storepb.MemoViewsUserSetting_MemoView) error {
+	_, err := s.UpsertUserSetting(ctx, &storepb.UserSetting{
+		UserId: userID,
+		Key:    storepb.UserSetting_MEMO_VIEWS,
+		Value: &storepb.UserSetting_MemoViews{
+			MemoViews: &storepb.MemoViewsUserSetting{
+				MemoViews: memoViews,
+			},
+		},
+	})
+	return errors.Wrap(err, "upsert memo views user setting")
 }
 
 func convertUserSettingFromRaw(raw *UserSetting) (*storepb.UserSetting, error) {
@@ -401,18 +694,30 @@ func convertUserSettingFromRaw(raw *UserSetting) (*storepb.UserSetting, error) {
 	}
 
 	switch raw.Key {
-	case storepb.UserSetting_SHORTCUTS:
-		shortcutsUserSetting := &storepb.ShortcutsUserSetting{}
-		if err := protojsonUnmarshaler.Unmarshal([]byte(raw.Value), shortcutsUserSetting); err != nil {
+	case storepb.UserSetting_MEMO_VIEWS:
+		memoViewsUserSetting := &storepb.MemoViewsUserSetting{}
+		if err := protojsonUnmarshaler.Unmarshal([]byte(raw.Value), memoViewsUserSetting); err != nil {
 			return nil, err
 		}
-		userSetting.Value = &storepb.UserSetting_Shortcuts{Shortcuts: shortcutsUserSetting}
+		userSetting.Value = &storepb.UserSetting_MemoViews{MemoViews: memoViewsUserSetting}
 	case storepb.UserSetting_GENERAL:
 		generalUserSetting := &storepb.GeneralUserSetting{}
 		if err := protojsonUnmarshaler.Unmarshal([]byte(raw.Value), generalUserSetting); err != nil {
 			return nil, err
 		}
 		userSetting.Value = &storepb.UserSetting_General{General: generalUserSetting}
+	case storepb.UserSetting_TAGS:
+		tagsUserSetting := &storepb.TagsUserSetting{}
+		if err := protojsonUnmarshaler.Unmarshal([]byte(raw.Value), tagsUserSetting); err != nil {
+			return nil, errors.Wrap(err, "unmarshal tags user setting")
+		}
+		userSetting.Value = &storepb.UserSetting_Tags{Tags: tagsUserSetting}
+	case storepb.UserSetting_EDITOR:
+		editorUserSetting := &storepb.EditorUserSetting{}
+		if err := protojsonUnmarshaler.Unmarshal([]byte(raw.Value), editorUserSetting); err != nil {
+			return nil, errors.Wrap(err, "unmarshal editor user setting")
+		}
+		userSetting.Value = &storepb.UserSetting_Editor{Editor: editorUserSetting}
 	case storepb.UserSetting_REFRESH_TOKENS:
 		refreshTokensUserSetting := &storepb.RefreshTokensUserSetting{}
 		if err := protojsonUnmarshaler.Unmarshal([]byte(raw.Value), refreshTokensUserSetting); err != nil {
@@ -444,9 +749,9 @@ func convertUserSettingToRaw(userSetting *storepb.UserSetting) (*UserSetting, er
 	}
 
 	switch userSetting.Key {
-	case storepb.UserSetting_SHORTCUTS:
-		shortcutsUserSetting := userSetting.GetShortcuts()
-		value, err := protojson.Marshal(shortcutsUserSetting)
+	case storepb.UserSetting_MEMO_VIEWS:
+		memoViewsUserSetting := userSetting.GetMemoViews()
+		value, err := protojson.Marshal(memoViewsUserSetting)
 		if err != nil {
 			return nil, err
 		}
@@ -456,6 +761,19 @@ func convertUserSettingToRaw(userSetting *storepb.UserSetting) (*UserSetting, er
 		value, err := protojson.Marshal(generalUserSetting)
 		if err != nil {
 			return nil, err
+		}
+		raw.Value = string(value)
+	case storepb.UserSetting_TAGS:
+		tagsUserSetting := userSetting.GetTags()
+		value, err := protojson.Marshal(tagsUserSetting)
+		if err != nil {
+			return nil, errors.Wrap(err, "marshal tags user setting")
+		}
+		raw.Value = string(value)
+	case storepb.UserSetting_EDITOR:
+		value, err := protojson.Marshal(userSetting.GetEditor())
+		if err != nil {
+			return nil, errors.Wrap(err, "marshal editor user setting")
 		}
 		raw.Value = string(value)
 	case storepb.UserSetting_REFRESH_TOKENS:

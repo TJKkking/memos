@@ -1,71 +1,77 @@
 import { memo, useMemo } from "react";
+import { useTranslation } from "react-i18next";
 import { useInstance } from "@/contexts/InstanceContext";
+import { getToday } from "@/lib/calendar-utils";
 import { cn } from "@/lib/utils";
 import { useTranslate } from "@/utils/i18n";
 import { CalendarCell } from "./CalendarCell";
-import { useTodayDate, useWeekdayLabels } from "./hooks";
-import type { CalendarSize, MonthCalendarProps } from "./types";
-import { useCalendarMatrix } from "./useCalendar";
-import { getTooltipText } from "./utils";
+import { rotateWeekdays, useMonthDays } from "./monthDays";
+import type { MonthCalendarProps } from "./types";
+import { calculateMaxCount, getTooltipText } from "./utils";
 
-const GRID_STYLES: Record<CalendarSize, { gap: string; headerText: string }> = {
-  small: { gap: "gap-1.5", headerText: "text-[10px]" },
-  default: { gap: "gap-2", headerText: "text-xs" },
+/**
+ * Seven 28px columns, the sidebar's one control height, so day cells land on whole pixels; the
+ * leftover width goes into the column gaps, which keeps the first and last columns on the rails.
+ */
+const CALENDAR_GRID_CLASSES = "grid grid-cols-[repeat(7,28px)] justify-between gap-y-1";
+/** Narrow weekdays: the 11px caption in muted ink inside their 20px row, a step below the day numbers they head. */
+const WEEKDAY_LABEL_CLASSES = "mu-caption-xs text-mu-text-secondary";
+
+/** Localized weekday labels starting on the instance's first day of the week. */
+export const useWeekdayLabels = (weekStartDayOffset: number) => {
+  const t = useTranslate();
+  return useMemo(
+    () =>
+      rotateWeekdays(
+        [
+          t("common.days.sun"),
+          t("common.days.mon"),
+          t("common.days.tue"),
+          t("common.days.wed"),
+          t("common.days.thu"),
+          t("common.days.fri"),
+          t("common.days.sat"),
+        ],
+        weekStartDayOffset,
+      ),
+    [t, weekStartDayOffset],
+  );
 };
 
-interface WeekdayHeaderProps {
-  weekDays: string[];
-  size: CalendarSize;
-}
-
-const WeekdayHeader = memo(({ weekDays, size }: WeekdayHeaderProps) => (
-  <div className={cn("grid grid-cols-7 mb-1", GRID_STYLES[size].gap, GRID_STYLES[size].headerText)} role="row">
-    {weekDays.map((label, index) => (
-      <div
-        key={index}
-        className="flex h-4 items-center justify-center font-medium uppercase tracking-wide text-muted-foreground/60"
-        role="columnheader"
-        aria-label={label}
-      >
-        {label}
-      </div>
-    ))}
-  </div>
-));
-WeekdayHeader.displayName = "WeekdayHeader";
-
-export const MonthCalendar = memo((props: MonthCalendarProps) => {
-  const { month, data, maxCount, size = "default", onClick, className, disableTooltips = false } = props;
+export const MonthCalendar = memo(({ month, data, selectedDate, onClick, timeBasis = "create_time" }: MonthCalendarProps) => {
   const t = useTranslate();
+  const { i18n } = useTranslation();
   const { generalSetting } = useInstance();
-  const today = useTodayDate();
-  const weekDays = useWeekdayLabels();
-
-  const { weeks, weekDays: rotatedWeekDays } = useCalendarMatrix({
+  // Date-only ISO strings parse at midnight UTC. Format them in UTC to keep the grid's weekday.
+  const weekday = useMemo(() => new Intl.DateTimeFormat(i18n.language, { weekday: "narrow", timeZone: "UTC" }), [i18n.language]);
+  const maxCount = useMemo(() => calculateMaxCount(data), [data]);
+  const days = useMonthDays({
     month,
     data,
-    weekDays,
     weekStartDayOffset: generalSetting.weekStartDayOffset,
-    today,
-    selectedDate: "",
+    today: getToday(),
+    selectedDate,
   });
 
-  const flatDays = useMemo(() => weeks.flatMap((week) => week.days), [weeks]);
-
   return (
-    <div className={cn("flex flex-col", className)} role="grid" aria-label={`Calendar for ${month}`}>
-      <WeekdayHeader weekDays={rotatedWeekDays} size={size} />
+    <div className="flex flex-col" role="group" aria-label={t("common.calendar-for-month", { month })}>
+      {/* Every day button already announces its full date, so the labels are decoration. */}
+      <div className={cn("mb-1", CALENDAR_GRID_CLASSES)} aria-hidden="true">
+        {days.slice(0, 7).map(({ date }) => (
+          <div key={date} className={cn("flex h-5 items-center justify-center", WEEKDAY_LABEL_CLASSES)}>
+            {weekday.format(new Date(date))}
+          </div>
+        ))}
+      </div>
 
-      <div className={cn("grid grid-cols-7", GRID_STYLES[size].gap)} role="rowgroup">
-        {flatDays.map((day) => (
+      <div className={CALENDAR_GRID_CLASSES}>
+        {days.map((day) => (
           <CalendarCell
             key={day.date}
             day={day}
             maxCount={maxCount}
-            tooltipText={getTooltipText(day.count, day.date, t)}
+            tooltipText={getTooltipText(day.count, day.date, t, timeBasis)}
             onClick={onClick}
-            size={size}
-            disableTooltip={disableTooltips}
           />
         ))}
       </div>
